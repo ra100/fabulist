@@ -152,7 +152,7 @@ services:
     # pg_upgrade or a dump/restore, so silently moving between them on a
     # `docker compose pull` would leave the container unable to open its own data
     # directory. 18 is what the schema was developed and load-tested against.
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     container_name: fabulist-postgres
     restart: unless-stopped
     # Starts as root so the entrypoint can fix its own data directory.
