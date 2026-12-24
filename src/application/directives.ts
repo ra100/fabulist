@@ -59,7 +59,7 @@ export function directiveNote(
 ): string {
   const parts = [`Noted as a direction for the story, not something your character does: "${directive.text}"`];
   if (directive.lifetimeScenes !== null) parts.push(`It steers the next ${directive.lifetimeScenes} scenes.`);
-  if (diff.raisedThreadTitles.length) parts.push(`Raised: ${diff.raisedThreadTitles.join('; ')}.`);
-  if (diff.loweredThreadTitles.length) parts.push(`Lowered: ${diff.loweredThreadTitles.join('; ')}.`);
+  if (diff.raisedThreadTitles.length) parts.push(`Threads it brings forward: ${diff.raisedThreadTitles.join('; ')}.`);
+  if (diff.loweredThreadTitles.length) parts.push(`Threads it eases off: ${diff.loweredThreadTitles.join('; ')}.`);
   return parts.join(' ');
 }
