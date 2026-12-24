@@ -12,7 +12,7 @@
 # runs only what was reviewed rather than whatever the tag or `latest` names
 # that day. Dependabot (.github/dependabot.yml) proposes the bumps.
 
-FROM node:26.12.1-slim@sha256:36793bcbb160a6a16cede1e62b93f84e26b78a972a8a4c0b879c1c12f22761ec AS build
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /app
 
 # Install first, from the lockfile alone, so an app-code-only change doesn't
@@ -28,7 +28,7 @@ RUN pnpm build:web
 
 # ---------------------------------------------------------------------------
 
-FROM node:26.12.1-slim@sha256:36793bcbb160a6a16cede1e62b93f84e26b78a972a8a4c0b879c1c12f22761ec
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 WORKDIR /app
 ENV NODE_ENV=production
 
