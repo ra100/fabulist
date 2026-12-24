@@ -198,6 +198,10 @@ test('the sample and a pack both produce a playable world through the service', 
     // story the service happened to be bound to.
     const scenarioWorld = await World.forStory(db, applied.storyId);
     assert.equal((await scenarioWorld.session.get()).playerCharacterId, applied.playerCharacterId);
+    // Its sibling scenarios are stories too, and a later one must not be what the
+    // next request without a story id opens.
+    const newest = await db.query<{ id: string }>('SELECT id FROM stories ORDER BY last_played_at DESC, created_at DESC LIMIT 1');
+    assert.equal(newest.rows[0]?.id, applied.storyId);
   });
   if (!ran) t.skip('no Postgres configured');
 });

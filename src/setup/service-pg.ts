@@ -1068,6 +1068,10 @@ export class SetupService {
     // chosen. Resolve the opening against the scenario's own story so the first
     // line describes the scene the player is about to be in.
     const scenarioWorld = await world.withStory(chosen.storyId);
+    // Every scenario installs as its own story, and the last one written would
+    // otherwise count as the most recently played: the story a page reload or an
+    // MCP client opens, with a protagonist the player did not pick.
+    await scenarioWorld.session.set({});
     return {
       storyId: chosen.storyId,
       scenarioId: chosen.id,
