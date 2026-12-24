@@ -24,10 +24,8 @@ export interface GateOptions {
    * opposite of the one-click habit the list depends on to become useful.
    */
   live?: () => { threshold: number; blocklist: string[] };
-  /** Supplying a provider enables the rewrite pass; without one the gate is lint-only. */
-  provider?: Provider;
-  /** Cap on rewrite attempts. One is almost always enough. */
-  maxRewrites?: number;
+  /** Turns the rewrite pass on. The provider comes with each call, since every player may bring their own key. */
+  rewrite?: boolean;
 }
 
 const REWRITE_SYSTEM = `You revise fiction to remove the fingerprints of machine writing.
@@ -51,8 +49,10 @@ What to leave alone:
 - sentence fragments used deliberately
 - passive voice where it creates distance on purpose
 
-Vary the sentence rhythm. Let some sentences be plain. Reply with the revised
-prose only, no commentary.`;
+Vary the sentence rhythm. Let some sentences be plain.
+
+First name, in a line or two, what makes the draft read as machine-written. Then
+write a line containing only ---. Then give the revised prose and nothing after it.`;
 
 /**
  * Two-step revision. Asking the model to name the tells before fixing them
@@ -60,7 +60,6 @@ prose only, no commentary.`;
  * the extra tokens on the rare turns the gate trips.
  */
 export function makeProseGate(opts: GateOptions = {}): ProseGate {
-  const provider = opts.provider;
   const settings = opts.live ?? (() => ({ threshold: opts.threshold ?? 6, blocklist: opts.blocklist ?? [] }));
 
   const lint = (text: string): LintReport => {
@@ -68,11 +67,11 @@ export function makeProseGate(opts: GateOptions = {}): ProseGate {
     return lintProse(text, { profile: 'fiction', threshold, blocklist });
   };
 
-  if (!provider) return { lint };
+  if (!opts.rewrite) return { lint };
 
   return {
     lint,
-    async rewrite(text: string, report: LintReport): Promise<string> {
+    async rewrite(text: string, report: LintReport, provider: Provider): Promise<string> {
       const tells = report.findings
         .slice(0, 12)
         .map((f) => `- ${f.rule}: ${f.message} ("${f.excerpt}")`)
@@ -87,7 +86,7 @@ export function makeProseGate(opts: GateOptions = {}): ProseGate {
             { role: 'system', content: REWRITE_SYSTEM },
             {
               role: 'user',
-              content: `A linter flagged these tells:\n${tells}\n\n<draft>\n${text}\n</draft>\n\nFirst name briefly what makes this read as machine-written, then give the revision. Put the revision after a line containing only ---`,
+              content: `A linter flagged these tells:\n${tells}\n\n<draft>\n${text}\n</draft>`,
             },
           ],
         },
@@ -95,8 +94,10 @@ export function makeProseGate(opts: GateOptions = {}): ProseGate {
       );
 
       const res = await provider.complete(req);
-      const parts = res.text.split(/^---$/m);
-      const revised = (parts.length > 1 ? (parts[parts.length - 1] ?? res.text) : res.text).trim();
+      // Without the separator there is no telling the critique from the prose, and
+      // the critique must never reach the book.
+      const at = /^[ \t]*---[ \t]*$/m.exec(res.text);
+      const revised = at ? res.text.slice(at.index + at[0].length).trim() : '';
 
       // Never accept a rewrite that made things worse or lost most of the text.
       if (!revised || revised.length < text.length * 0.5) return text;

@@ -10,12 +10,14 @@
  * Silently discarding a delta is how the graph and the prose drift apart, so
  * the validator's job is to report precisely, not to quietly clean up.
  */
-import type { Delta, EntityId, Turn } from '../domain/types.ts';
+import type { Condition, Delta, EntityId, EntityType, Turn } from '../domain/types.ts';
 import { emptyDelta } from '../domain/types.ts';
 import type { JsonSchema } from '../providers/provider.ts';
 import type { World } from '../store/index.ts';
 
 // ------------------------------------------------------------------ schemas
+
+export const ENTITY_TYPES = ['Character', 'Location', 'Faction', 'Item', 'Concept', 'Event'] as const satisfies readonly EntityType[];
 
 export const intentSchema: JsonSchema = {
   name: 'intent',
@@ -71,7 +73,7 @@ export const refereeSchema: JsonSchema = {
           additionalProperties: false,
           required: ['type', 'name', 'summary'],
           properties: {
-            type: { type: 'string' },
+            type: { type: 'string', enum: [...ENTITY_TYPES] },
             name: { type: 'string' },
             summary: { type: 'string' },
           },
@@ -109,6 +111,17 @@ export const suggestSchema: JsonSchema = {
   },
 };
 
+const STRINGS = { type: 'array', items: { type: 'string' } };
+
+/** An object schema with every property required and nothing else allowed. */
+function shape(properties: Record<string, unknown>): Record<string, unknown> {
+  return { type: 'object', additionalProperties: false, required: Object.keys(properties), properties };
+}
+
+/**
+ * Every item shape is spelled out: a bare `{ type: 'array' }` leaves the model
+ * to guess field names, and `coerceDelta` drops whatever it guessed wrong.
+ */
 export const deltaSchema: JsonSchema = {
   name: 'delta',
   schema: {
@@ -118,25 +131,75 @@ export const deltaSchema: JsonSchema = {
     properties: {
       events: {
         type: 'array',
-        items: {
-          type: 'object',
-          required: ['text'],
-          properties: {
-            text: { type: 'string' },
-            participants: { type: 'array', items: { type: 'string' } },
-            locationId: { type: ['string', 'null'] },
-            significance: { type: 'number' },
-          },
-        },
+        items: shape({
+          text: { type: 'string' },
+          participants: STRINGS,
+          locationId: { type: ['string', 'null'] },
+          significance: { type: 'number' },
+        }),
       },
-      entityUpserts: { type: 'array' },
-      edgeAsserts: { type: 'array' },
-      edgeRetires: { type: 'array' },
-      conditionUpdates: { type: 'array' },
-      relationshipUpdates: { type: 'array' },
-      factsLearned: { type: 'array' },
-      threadUpdates: { type: 'array' },
-      vowBreaks: { type: 'array' },
+      entityUpserts: {
+        type: 'array',
+        items: shape({
+          id: { type: 'string' },
+          type: { type: 'string', enum: [...ENTITY_TYPES] },
+          name: { type: 'string' },
+          summary: { type: 'string' },
+          status: { type: ['string', 'null'] },
+        }),
+      },
+      edgeAsserts: {
+        type: 'array',
+        items: shape({
+          subject: { type: 'string' },
+          predicate: { type: 'string' },
+          object: { type: 'string' },
+          weight: { type: 'number' },
+        }),
+      },
+      edgeRetires: {
+        type: 'array',
+        items: shape({ subject: { type: 'string' }, predicate: { type: 'string' }, object: { type: 'string' } }),
+      },
+      conditionUpdates: {
+        type: 'array',
+        items: shape({
+          entityId: { type: 'string' },
+          patch: shape({
+            locationId: { type: ['string', 'null'] },
+            mood: { type: ['string', 'null'] },
+            intent: { type: ['string', 'null'] },
+            injuries: { type: ['array', 'null'], items: { type: 'string' } },
+            inventory: { type: ['array', 'null'], items: { type: 'string' } },
+            presentWith: { type: ['array', 'null'], items: { type: 'string' } },
+          }),
+        }),
+      },
+      relationshipUpdates: {
+        type: 'array',
+        items: shape({
+          fromId: { type: 'string' },
+          toId: { type: 'string' },
+          trustDelta: { type: 'number' },
+          affectionDelta: { type: 'number' },
+          respectDelta: { type: 'number' },
+          note: { type: 'string' },
+        }),
+      },
+      factsLearned: { type: 'array', items: shape({ text: { type: 'string' }, knownBy: STRINGS, suspectedBy: STRINGS }) },
+      threadUpdates: {
+        type: 'array',
+        items: shape({
+          id: { type: ['string', 'null'] },
+          title: { type: ['string', 'null'] },
+          stakes: { type: ['string', 'null'] },
+          tensionDelta: { type: 'number' },
+          parties: STRINGS,
+          resolutions: STRINGS,
+          status: { type: 'string', enum: ['open', 'resolved', 'abandoned'] },
+        }),
+      },
+      vowBreaks: { type: 'array', items: shape({ entityId: { type: 'string' }, vowId: { type: 'string' } }) },
       sceneAdvance: { type: 'boolean' },
     },
   },
@@ -171,6 +234,55 @@ function asString(v: unknown, fallback = ''): string {
 
 function asNumber(v: unknown, fallback = 0.5): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function asObject(v: unknown): Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** Strings from a list, or from a lone string where a list belonged. */
+function asStrings(v: unknown): string[] {
+  const list = typeof v === 'string' ? [v] : asArray(v);
+  return list.map((x) => asString(x).trim()).filter(Boolean);
+}
+
+/** `v` when it is one of `allowed` (ignoring case), else `fallback`. Models paraphrase enums they were not constrained to. */
+export function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
+  const s = asString(v).trim().toLowerCase();
+  return allowed.find((a) => a.toLowerCase() === s) ?? fallback;
+}
+
+const TYPE_BY_PREFIX: Record<string, EntityType> = {
+  char: 'Character',
+  character: 'Character',
+  loc: 'Location',
+  location: 'Location',
+  fac: 'Faction',
+  faction: 'Faction',
+  item: 'Item',
+  concept: 'Concept',
+  ev: 'Event',
+  event: 'Event',
+};
+
+/**
+ * The part of a condition patch the sheet can hold. The patch is written onto
+ * the sheet as is, and the sheet is rendered into every later frame, so one
+ * `injuries: "cut hand"` would otherwise fail every turn after it. Null means
+ * "unchanged", which is what the schema has models send for it.
+ */
+export function cleanConditionPatch(raw: unknown): Partial<Condition> {
+  const o = asObject(raw);
+  const patch: Partial<Condition> = {};
+  if (typeof o.locationId === 'string' && o.locationId) patch.locationId = o.locationId;
+  for (const key of ['mood', 'intent'] as const) {
+    const v = o[key];
+    if (typeof v === 'string') patch[key] = v;
+  }
+  for (const key of ['injuries', 'inventory', 'presentWith'] as const) {
+    if (typeof o[key] === 'string' || Array.isArray(o[key])) patch[key] = asStrings(o[key]);
+  }
+  return patch;
 }
 
 /**
@@ -213,24 +325,28 @@ export function coerceDelta(raw: unknown): { delta: Delta; issues: ValidationIss
   }
 
   for (const u of asArray(o.entityUpserts)) {
-    const e = u as Record<string, unknown>;
+    const e = asObject(u);
     const id = asString(e.id);
     const name = asString(e.name);
     if (!id || !name) {
       issues.push({ tier: 'schema', path: 'entityUpserts', message: 'upsert missing id or name', repaired: true });
       continue;
     }
+    const props = { ...asObject(e.props) };
+    if (typeof e.status === 'string' && e.status) props.status = e.status;
+    // Compared by exact value wherever the dead are filtered out.
+    if (typeof props.status === 'string' && /^(dead|deceased|killed)$/i.test(props.status.trim())) props.status = 'dead';
     delta.entityUpserts.push({
       id,
-      type: (asString(e.type, 'Concept') as Delta['entityUpserts'][number]['type']),
+      type: oneOf(e.type, ENTITY_TYPES, TYPE_BY_PREFIX[id.split(':')[0]!.toLowerCase()] ?? 'Concept'),
       name,
       summary: asString(e.summary),
-      props: (e.props && typeof e.props === 'object' ? (e.props as Record<string, unknown>) : {}),
+      props,
     });
   }
 
   for (const a of asArray(o.edgeAsserts)) {
-    const e = a as Record<string, unknown>;
+    const e = asObject(a);
     const subject = asString(e.subject);
     const predicate = asString(e.predicate);
     const object = asString(e.object);
@@ -242,7 +358,7 @@ export function coerceDelta(raw: unknown): { delta: Delta; issues: ValidationIss
   }
 
   for (const r of asArray(o.edgeRetires)) {
-    const e = r as Record<string, unknown>;
+    const e = asObject(r);
     const subject = asString(e.subject);
     const predicate = asString(e.predicate);
     const object = asString(e.object);
@@ -250,14 +366,15 @@ export function coerceDelta(raw: unknown): { delta: Delta; issues: ValidationIss
   }
 
   for (const c of asArray(o.conditionUpdates)) {
-    const e = c as Record<string, unknown>;
+    const e = asObject(c);
     const entityId = asString(e.entityId);
-    if (!entityId || typeof e.patch !== 'object' || e.patch === null) continue;
-    delta.conditionUpdates.push({ entityId, patch: e.patch as Delta['conditionUpdates'][number]['patch'] });
+    const patch = cleanConditionPatch(e.patch);
+    if (!entityId || Object.keys(patch).length === 0) continue;
+    delta.conditionUpdates.push({ entityId, patch });
   }
 
   for (const r of asArray(o.relationshipUpdates)) {
-    const e = r as Record<string, unknown>;
+    const e = asObject(r);
     const fromId = asString(e.fromId);
     const toId = asString(e.toId);
     if (!fromId || !toId) continue;
@@ -272,7 +389,7 @@ export function coerceDelta(raw: unknown): { delta: Delta; issues: ValidationIss
   }
 
   for (const f of asArray(o.factsLearned)) {
-    const e = f as Record<string, unknown>;
+    const e = asObject(f);
     const text = asString(e.text);
     if (!text) continue;
     delta.factsLearned.push({
@@ -283,20 +400,21 @@ export function coerceDelta(raw: unknown): { delta: Delta; issues: ValidationIss
   }
 
   for (const t of asArray(o.threadUpdates)) {
-    const e = t as Record<string, unknown>;
+    const e = asObject(t);
     delta.threadUpdates.push({
       id: e.id ? asString(e.id) : undefined,
       title: e.title ? asString(e.title) : undefined,
       stakes: e.stakes ? asString(e.stakes) : undefined,
       tensionDelta: e.tensionDelta !== undefined ? asNumber(e.tensionDelta, 0) : undefined,
-      parties: e.parties ? asArray(e.parties).map((x) => asString(x)) : undefined,
-      resolutions: e.resolutions ? asArray(e.resolutions).map((x) => asString(x)) : undefined,
-      status: e.status ? (asString(e.status) as 'open' | 'resolved' | 'abandoned') : undefined,
+      // An empty list is the schema's "unchanged", not a request to clear the thread.
+      parties: asStrings(e.parties).length ? asStrings(e.parties) : undefined,
+      resolutions: asStrings(e.resolutions).length ? asStrings(e.resolutions) : undefined,
+      status: e.status ? oneOf(e.status, ['open', 'resolved', 'abandoned'] as const, 'open') : undefined,
     });
   }
 
   for (const v of asArray(o.vowBreaks)) {
-    const e = v as Record<string, unknown>;
+    const e = asObject(v);
     const entityId = asString(e.entityId);
     const vowId = asString(e.vowId);
     if (entityId && vowId) delta.vowBreaks.push({ entityId, vowId });
@@ -352,6 +470,9 @@ export function validateDelta(world: World, delta: Delta): ValidationResult {
     return null;
   };
 
+  const typeOf = (id: EntityId): EntityType | undefined =>
+    world.graph.get(id)?.type ?? delta.entityUpserts.find((u) => u.id === id)?.type;
+
   for (const ev of delta.events) {
     ev.participants = ev.participants.map((p) => resolve(p, 'events.participants')).filter((p): p is string => !!p);
     if (ev.locationId) ev.locationId = resolve(ev.locationId, 'events.locationId');
@@ -391,7 +512,28 @@ export function validateDelta(world: World, delta: Delta): ValidationResult {
     const id = resolve(c.entityId, 'conditionUpdates.entityId');
     if (!id) return false;
     c.entityId = id;
-    return true;
+    if (c.patch.locationId) {
+      const place = resolve(c.patch.locationId, 'conditionUpdates.patch.locationId');
+      if (place && typeOf(place) === 'Location') {
+        c.patch.locationId = place;
+      } else {
+        if (place) {
+          issues.push({
+            tier: 'semantic',
+            path: 'conditionUpdates.patch.locationId',
+            message: `${place} is not a Location`,
+            repaired: true,
+          });
+        }
+        delete c.patch.locationId;
+      }
+    }
+    if (c.patch.presentWith) {
+      c.patch.presentWith = c.patch.presentWith
+        .map((p) => resolve(p, 'conditionUpdates.patch.presentWith'))
+        .filter((p): p is string => !!p && p !== id);
+    }
+    return Object.keys(c.patch).length > 0;
   });
 
   delta.relationshipUpdates = delta.relationshipUpdates.filter((r) => {

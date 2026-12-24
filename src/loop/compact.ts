@@ -223,6 +223,11 @@ export class Compactor {
       const summary = await this.summariseScene(scene, false, layout, identity ? eventsByIdentity.get(identity) ?? [] : []);
       if (summary) result.scenesSummarised.push(scene);
     }
+    // Then every chapter whose last scene has closed.
+    for (let chapter = 1; chapter * this.chapterSize < activeScene; chapter++) {
+      if (world.chronicle.chapter(chapter)?.summary) continue;
+      if (await this.summariseChapter(chapter)) result.chaptersSummarised.push(chapter);
+    }
     return result;
   }
 

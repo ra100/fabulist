@@ -158,6 +158,16 @@ test('backfill catches up scenes that closed unsummarised, never the current one
   assert.ok(!world.chronicle.scenes().find((s) => s.scene === 3)?.summary);
 });
 
+test('backfill also rolls up every chapter that has closed', async () => {
+  const { world, mock } = setup();
+  for (const scene of [1, 2, 3, 4, 5]) addTurns(world, scene, 2);
+  world.session.set({ scene: 5 });
+  const res = await new Compactor({ world, provider: mock, chapterSize: 2 }).backfill(5);
+  assert.deepEqual(res.scenesSummarised, [1, 2, 3, 4]);
+  assert.deepEqual(res.chaptersSummarised, [1, 2]);
+  assert.ok(world.chronicle.chapter(2)?.summary);
+});
+
 test('backfill reads events once and keeps each split-layout scene scoped to its own events', async () => {
   const { world, mock } = setup();
   for (const scene of [1, 2, 3]) addTurns(world, scene, 2);

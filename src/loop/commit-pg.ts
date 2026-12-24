@@ -32,8 +32,9 @@ import { summarizeDelta } from '../domain/turn-summary.ts';
 import { ACTIVE_THREAD_BUDGET, mergeOpenThread } from '../domain/thread-policy.ts';
 import type { Db } from '../db/pg.ts';
 import { World } from '../store/index-pg.ts';
+import { conditionWrites, mergeUpsert, playerDestination } from './delta-apply.ts';
 import { storyLayout } from './history-pg.ts';
-import { agentDelta } from './roles-pg.ts';
+import { agentDelta, spawnUpserts } from './roles-pg.ts';
 import { carryAuthorisedVowBreaks, legacySteeredThread, STEER_BUMP } from './validate.ts';
 import type { ValidationResult } from './validate-pg.ts';
 
@@ -71,7 +72,7 @@ async function applyDelta(
   const touched = new Set<EntityId>();
 
   for (const u of delta.entityUpserts) {
-    await world.graph.upsert({ ...u, provenance: `emergent:${scene}`, createdScene: scene, salience: 0.6 }, 'chronicle');
+    await world.graph.upsert(mergeUpsert(await world.graph.get(u.id), u, scene), 'chronicle');
     touched.add(u.id);
   }
 
@@ -103,9 +104,17 @@ async function applyDelta(
     touched.add(r.object);
   }
 
-  for (const c of delta.conditionUpdates) {
+  const session = await world.session.get();
+  const destination = playerDestination(delta, session);
+  for (const c of conditionWrites(delta, session)) {
     await world.cast.updateCondition(c.entityId, c.patch);
     touched.add(c.entityId);
+  }
+  // The scene follows the player. Everything downstream (the location card, who is
+  // on stage, on-enter consequences) reads the session, not the sheet.
+  if (destination) {
+    await world.session.set({ currentLocationId: destination });
+    touched.add(destination);
   }
 
   for (const r of delta.relationshipUpdates) {
@@ -212,7 +221,8 @@ export async function commitDelta(
     const result = await applyDelta(w, delta, session.scene, session.turn, visibility);
     if (delta.sceneAdvance) {
       await w.session.set({ scene: session.scene + 1, turn: 0 });
-      await w.chronicle.upsertScene(session.scene + 1, {}, `raw:${session.scene + 1}`);
+      await w.chronicle.upsertScene(session.scene + 1, { locationId: (await w.session.get()).currentLocationId }, `raw:${session.scene + 1}`);
+      await w.directives.expire(session.scene + 1);
     }
     return result;
   });
@@ -261,7 +271,8 @@ async function commitTurnOn(w: World, input: CommitTurnInput): Promise<CommitTur
   if (input.threadId) await w.threads.adjustTension(input.threadId, STEER_BUMP);
   if (input.delta.sceneAdvance) {
     await w.session.set({ scene: activeScene + 1, turn: 0 });
-    await w.chronicle.upsertScene(activeScene + 1, {}, `raw:${scene + 1}`);
+    await w.chronicle.upsertScene(activeScene + 1, { locationId: (await w.session.get()).currentLocationId }, `raw:${scene + 1}`);
+    await w.directives.expire(activeScene + 1);
   } else {
     await w.session.set({ turn: turnNo });
   }
@@ -301,7 +312,12 @@ export async function recommitTurn(
         ? legacySteeredThread(old, legacy, new Map((await w.threads.all()).map((t) => [t.id, t.tension])))
         : (old.meta.threadId ?? null);
       // Validated after the rewind so ids only the replaced delta introduced do not count as known.
-      const { delta, validation } = await agentDelta(w, agentWorld, bookProse);
+      const { delta, validation } = await agentDelta(
+        w,
+        agentWorld,
+        bookProse,
+        await spawnUpserts(w, old.meta.referee?.spawn ?? []),
+      );
       if (!validation.ok) {
         rejected.validation = validation;
         throw new Error('delta failed validation');

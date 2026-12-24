@@ -35,9 +35,11 @@ export {
   coerceAgentDelta,
   coerceDelta,
   deltaSchema,
+  ENTITY_TYPES,
   directorSchema,
   integritySchema,
   intentSchema,
+  oneOf,
   refereeSchema,
   suggestSchema,
 } from './validate.ts';
@@ -53,7 +55,10 @@ function mentionedIds(delta: Delta): EntityId[] {
   }
   for (const a of delta.edgeAsserts) ids.push(a.subject, a.object);
   for (const r of delta.edgeRetires) ids.push(r.subject, r.object);
-  for (const c of delta.conditionUpdates) ids.push(c.entityId);
+  for (const c of delta.conditionUpdates) {
+    ids.push(c.entityId, ...(c.patch.presentWith ?? []));
+    if (c.patch.locationId) ids.push(c.patch.locationId);
+  }
   for (const r of delta.relationshipUpdates) ids.push(r.fromId, r.toId);
   for (const f of delta.factsLearned) ids.push(...f.knownBy, ...f.suspectedBy);
   for (const v of delta.vowBreaks) ids.push(v.entityId);
@@ -78,7 +83,7 @@ export async function validateDelta(world: World, delta: Delta): Promise<Validat
   const known = await world.graph.getMany(mentionedIds(delta));
   for (const u of delta.entityUpserts) {
     if (!known.has(u.id)) {
-      known.set(u.id, { id: u.id, name: u.name } as Entity);
+      known.set(u.id, { id: u.id, name: u.name, type: u.type } as Entity);
     }
   }
 
@@ -105,6 +110,12 @@ export async function validateDelta(world: World, delta: Delta): Promise<Validat
     issues.push({ tier: 'referential', path, message: `unknown entity "${id}"`, repaired: true });
     return null;
   };
+
+  // `resolve` can hand back an id the batch did not load, when a name matched it.
+  const types = new Map([...known].map(([id, e]) => [id, e.type]));
+  const named = [...byName.values()].filter((id): id is string => !!id && !known.has(id));
+  for (const [id, e] of await world.graph.getMany(named)) types.set(id, e.type);
+  const typeOf = (id: EntityId) => types.get(id);
 
   for (const ev of delta.events) {
     ev.participants = ev.participants.map((p) => resolve(p, 'events.participants')).filter((p): p is string => !!p);
@@ -157,7 +168,28 @@ export async function validateDelta(world: World, delta: Delta): Promise<Validat
     const id = resolve(c.entityId, 'conditionUpdates.entityId');
     if (!id) return false;
     c.entityId = id;
-    return true;
+    if (c.patch.locationId) {
+      const place = resolve(c.patch.locationId, 'conditionUpdates.patch.locationId');
+      if (place && typeOf(place) === 'Location') {
+        c.patch.locationId = place;
+      } else {
+        if (place) {
+          issues.push({
+            tier: 'semantic',
+            path: 'conditionUpdates.patch.locationId',
+            message: `${place} is not a Location`,
+            repaired: true,
+          });
+        }
+        delete c.patch.locationId;
+      }
+    }
+    if (c.patch.presentWith) {
+      c.patch.presentWith = c.patch.presentWith
+        .map((p) => resolve(p, 'conditionUpdates.patch.presentWith'))
+        .filter((p): p is string => !!p && p !== id);
+    }
+    return Object.keys(c.patch).length > 0;
   });
 
   delta.relationshipUpdates = delta.relationshipUpdates.filter((r) => {

@@ -293,7 +293,7 @@ async function boot(): Promise<void> {
     providers: registry,
     deepening: pgPlayDeepeningResolver({ predeepenBetweenScenes: true }),
     // Live settings, so editing the blocklist affects the very next turn.
-    proseGate: makeProseGate({ live: () => configService.lintOptions() }),
+    proseGate: makeProseGate({ rewrite: true, live: () => configService.lintOptions() }),
   });
 
   const webRoot = existsSync('web/dist') ? 'web/dist' : undefined;

@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     world,
     providers: registry,
     deepening: sqlitePlayDeepeningResolver(),
-    proseGate: makeProseGate({ threshold: cfg.proseLintThreshold, blocklist: cfg.blocklist }),
+    proseGate: makeProseGate({ rewrite: true, threshold: cfg.proseLintThreshold, blocklist: cfg.blocklist }),
   });
 
   const rl = createInterface({ input: stdin, output: stdout });
@@ -316,6 +316,7 @@ async function command(cmd: string, arg: string, world: World, engine: Engine): 
       const s = world.session.get();
       const res = await engine.compaction().onSceneClosed(s.scene);
       world.session.set({ scene: s.scene + 1, turn: 0 });
+      world.directives.expire(s.scene + 1);
       world.chronicle.upsertScene(s.scene + 1, { chapter: engine.compaction().chapterOf(s.scene + 1) });
       console.log(
         `${DIM}scene ${s.scene} closed${res.scenesSummarised.length ? ' and summarised' : ''}${res.chaptersSummarised.length ? `, chapter ${res.chaptersSummarised[0]} rolled up` : ''}. now scene ${s.scene + 1}.${RESET}`,

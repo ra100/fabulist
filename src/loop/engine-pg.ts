@@ -28,9 +28,12 @@ import type { FrameContext } from '../frame/builders-pg.ts';
 import { tokenizerFor } from '../frame/tokenizer.ts';
 import { deepenOnDemand, deepenTargets, type DepthMode, type PassBExtractor } from '../ingest/depth-pg.ts';
 import type { PageSource } from '../ingest/client.ts';
-import type { Provider, Registry } from '../providers/provider.ts';
+import type { CompletionRequest, Provider, Registry } from '../providers/provider.ts';
 import { World } from '../store/index-pg.ts';
 import type { Db } from '../db/pg.ts';
+import { createDirective, directiveNote, directiveText } from '../application/directives.ts';
+import { postgresDirectiveRepository } from '../application/directives-pg.ts';
+import { recordAuthoringCheckpoint } from './history-pg.ts';
 import { loadFrameData, type FrameData } from '../frame/builders-pg.ts';
 import { commitTurn, type CommitResult } from './commit-pg.ts';
 import { Compactor } from './compact-pg.ts';
@@ -46,12 +49,13 @@ import {
   integrity,
   jevFastCheck,
   narrate,
+  spawnUpserts,
   referee,
   type RoleDeps,
   suggestOptions,
 } from './roles-pg.ts';
 import type { ValidationResult } from './validate-pg.ts';
-import type { ProviderCallTelemetry } from './provider-telemetry.ts';
+import { providerErrorFields, type ProviderCallTelemetry } from './provider-telemetry.ts';
 
 /** Per-role output reservations; narration scales with its configured word target. */
 const OUTPUT_RESERVE: Record<string, number> = {
@@ -64,8 +68,8 @@ const OUTPUT_RESERVE: Record<string, number> = {
 
 export interface ProseGate {
   lint(text: string): LintReport;
-  /** Optional rewrite when lint trips. Omitted means lint-only. */
-  rewrite?: (text: string, report: LintReport) => Promise<string>;
+  /** Optional rewrite when lint trips. Omitted means lint-only. `provider` is this call's `humanize` provider. */
+  rewrite?: (text: string, report: LintReport, provider: Provider) => Promise<string>;
 }
 
 export interface DeepeningConfig {
@@ -426,6 +430,11 @@ export class Engine {
     if (intent.class === 'meta-query') {
       return { kind: 'answered', text: await this.answerMetaQuery(world, session, rawInput) };
     }
+    // Out-of-character steering is an instruction to the storyteller, not something
+    // the character does: record it and play nothing.
+    if (intent.class === 'ooc-directive') {
+      return { kind: 'answered', text: await this.recordDirective(world, rawInput) };
+    }
 
     // 2. Optional Jev clear-case checks. The full role routes remain authoritative
     // fallbacks whenever Jev is unclear, costly, unsafe, malformed, or unavailable.
@@ -517,6 +526,7 @@ export class Engine {
       plan,
       overrideIntegrity: opts.overrideIntegrity ?? false,
       prose,
+      ownProse: true,
       calls,
       frames,
       deps,
@@ -544,6 +554,8 @@ export class Engine {
     plan: DirectorPlan;
     overrideIntegrity: boolean;
     prose: string;
+    /** True when this engine's Narrator wrote `prose`, rather than an MCP client. */
+    ownProse?: boolean;
     calls: TurnMeta['providerCalls'];
     frames: Record<string, Frame>;
     deps: RoleDeps;
@@ -569,8 +581,10 @@ export class Engine {
     let lint: LintReport | null = null;
     if (this.proseGate) {
       lint = this.proseGate.lint(prose);
-      if (lint.tripped && this.proseGate.rewrite) {
-        prose = await this.proseGate.rewrite(prose, lint);
+      // Only prose this engine wrote itself is worth rewriting: polished input is kept
+      // as the player wrote it, and external prose belongs to whoever wrote it.
+      if (lint.tripped && args.ownProse && !intent.verbatim) {
+        prose = await this.rewriteTells(deps, prose, lint);
         lint = this.proseGate.lint(prose);
       }
     }
@@ -579,34 +593,16 @@ export class Engine {
       throw new Error('prose became empty before commit; nothing was committed');
     }
 
-    // Referee spawns are provisional until narration has produced usable prose.
-    // Keeping them here prevents a failed turn from leaving partial world state.
-    const spawnIds = refereeVerdict.spawn.map((s) => `${typePrefix(s.type)}:${slug(s.name)}`);
-    const existing = spawnIds.length ? await world.graph.getMany(spawnIds) : new Map();
-    for (const s of refereeVerdict.spawn) {
-      const id = `${typePrefix(s.type)}:${slug(s.name)}`;
-      if (!existing.has(id)) {
-        await world.graph.upsert(
-          {
-            id,
-            type: s.type,
-            name: s.name,
-            summary: s.summary,
-            provenance: `emergent:${session.scene}`,
-            createdScene: session.scene,
-            salience: 0.6,
-          },
-          'chronicle',
-        );
-      }
-    }
+    // Referee spawns are committed with the delta, so a failed or blocked turn
+    // leaves no partial world state, and the extractor is told their ids.
+    const spawned = await spawnUpserts(world, refereeVerdict.spawn);
 
     // 7-8. EXTRACT + VALIDATE
     args.onStage?.('recording what changed');
     const { delta, validation } =
       args.agentWorld === undefined
-        ? await extract(deps, prose, rawInput)
-        : await agentDelta(world, args.agentWorld, prose);
+        ? await extract(deps, prose, rawInput, spawned)
+        : await agentDelta(world, args.agentWorld, prose, spawned);
     if (!validation.ok) {
       // Surfaced, not silently dropped: a discarded delta is how the graph and
       // the prose drift apart.
@@ -658,6 +654,49 @@ export class Engine {
     return { kind: 'narrated', turn, prose, delta, commit, validation };
   }
 
+  /**
+   * The gate's model pass, logged like any other call. The turn already has usable
+   * prose, so a failed rewrite keeps that instead of losing the turn.
+   */
+  private async rewriteTells(deps: RoleDeps, prose: string, lint: LintReport): Promise<string> {
+    if (!this.proseGate?.rewrite) return prose;
+    const provider = deps.provider('humanize');
+    const started = Date.now();
+    let sent: CompletionRequest | undefined;
+    const metered: Provider = {
+      id: provider.id,
+      model: provider.model,
+      capabilities: provider.capabilities,
+      complete: async (req) => {
+        sent = req;
+        const res = await provider.complete(req);
+        deps.log('humanize', provider.id, res.model, res.tokensIn, res.tokensOut);
+        deps.onProviderCall?.({
+          role: 'humanize',
+          provider: provider.id,
+          model: res.model,
+          tokensIn: res.tokensIn,
+          tokensOut: res.tokensOut,
+          durationMs: Date.now() - started,
+          ok: true,
+        });
+        return res;
+      },
+    };
+    try {
+      return await this.proseGate.rewrite(prose, lint, metered);
+    } catch (err) {
+      deps.onProviderCall?.({
+        role: 'humanize',
+        provider: provider.id,
+        durationMs: Date.now() - started,
+        ok: false,
+        ...providerErrorFields(err, sent),
+      });
+      return prose;
+    }
+  }
+
   /** Expired pending narrations are dropped lazily, on the next write to `pending`, rather than on a timer — no interval to leak if an `Engine` is ever discarded. */
   private sweepExpiredPending(): void {
     const cutoff = Date.now() - PENDING_NARRATION_TTL_MS;
@@ -700,6 +739,7 @@ export class Engine {
     const pending = this.pending.get(resumeToken);
     if (!pending) throw new Error(`no pending narration for token ${resumeToken} (expired or already resolved)`);
     this.pending.delete(resumeToken);
+    let committed = false;
 
     const activity = this.activity.begin();
     try {
@@ -718,7 +758,7 @@ export class Engine {
       const data = await loadFrameData(world, session);
       const registry = this.registryFor(providers);
       const deps = this.deps(world, session, data, pending.calls, pending.frames, registry);
-      return await this.finishTurn({
+      const outcome = await this.finishTurn({
         world,
         session,
         rawInput: pending.rawInput,
@@ -735,7 +775,11 @@ export class Engine {
         providers: registry,
         agentWorld,
       });
+      committed = outcome.kind === 'narrated';
+      return outcome;
     } finally {
+      // Nothing was saved, so the same token stays good for another attempt.
+      if (!committed) this.pending.set(resumeToken, pending);
       activity.end();
     }
   }
@@ -796,8 +840,8 @@ export class Engine {
     let finalProse = prose;
     if (this.proseGate) {
       lint = this.proseGate.lint(finalProse);
-      if (lint.tripped && this.proseGate.rewrite) {
-        finalProse = await this.proseGate.rewrite(finalProse, lint);
+      if (lint.tripped) {
+        finalProse = await this.rewriteTells(deps, finalProse, lint);
         lint = this.proseGate.lint(finalProse);
       }
     }
@@ -849,6 +893,16 @@ export class Engine {
     return { options: await suggestOptions(deps) };
   }
 
+  /** Stores an out-of-character instruction as an active directive and says what it did. */
+  private async recordDirective(world: World, rawInput: string): Promise<string> {
+    const text = directiveText(rawInput);
+    if (!text) return 'Nothing was recorded: say what you want the story to do after "ooc".';
+    const { directive, diff } = await recordAuthoringCheckpoint(this.db, world, (transactionWorld) =>
+      createDirective(postgresDirectiveRepository(transactionWorld), { text }),
+    );
+    return directiveNote(directive, diff);
+  }
+
   /** Answers a world question from state without advancing the story. */
   private async answerMetaQuery(world: World, session: SessionState, q: string): Promise<string> {
     const words = q
@@ -897,31 +951,7 @@ export class Engine {
   }
 }
 
-function typePrefix(type: string): string {
-  switch (type) {
-    case 'Character':
-      return 'char';
-    case 'Location':
-      return 'loc';
-    case 'Faction':
-      return 'fac';
-    case 'Item':
-      return 'item';
-    case 'Event':
-      return 'event';
-    default:
-      return 'concept';
-  }
-}
-
 function narratorFrameFingerprint(turn: Turn, session: SessionState, data: FrameData): string {
   return fingerprintFrameInput({ turn, session, data });
 }
 
-export function slug(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 60);
-}
