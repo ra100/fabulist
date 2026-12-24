@@ -1670,6 +1670,13 @@ test('the worlds list flags which one is open', async () => {
       ['first-world'],
     );
     assert.equal(worlds.length, 2);
+    // Fields the library page reads on every row; a missing `sources` crashed it.
+    for (const w of worlds as unknown as Array<Record<string, unknown>>) {
+      assert.deepEqual(w.sources, []);
+      assert.equal(typeof w.edgeCount, 'number');
+      assert.equal(w.reading, w.current);
+      assert.equal(w.role, 'owner');
+    }
   });
 });
 

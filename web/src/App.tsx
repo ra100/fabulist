@@ -489,7 +489,8 @@ export function App() {
             ) : null}
             {stale.missing.length > 1 ? <> and {stale.missing.length - 1} more</> : null}{' '}
             {stale.missing.length === 1 ? 'is' : 'are'} missing, so some controls will fail with a 404 rather than work.
-            Restart it: <span className="mono">pnpm serve</span>
+            If you just updated, restart <span className="mono">pnpm serve</span>. The SQLite server (
+            <span className="mono">pnpm serve-sqlite</span>) does not have them at all.
           </span>
         </div>
       ) : null}

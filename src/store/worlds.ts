@@ -58,6 +58,7 @@ export interface WorldSummary extends WorldPaths {
   title: string;
   storyCount: number;
   entityCount: number;
+  edgeCount: number;
   /** Most recent `lastPlayedAt` across this world's stories, for ordering. */
   lastPlayedAt: string;
   bytes: number;
@@ -144,6 +145,7 @@ export function readWorldSummary(slug: string, dataRoot = 'data'): WorldSummary 
       title,
       storyCount: stories.length,
       entityCount,
+      edgeCount: row<{ n: number }>(db.prepare(`SELECT COUNT(*) AS n FROM edges`).get())?.n ?? 0,
       // Blank rather than a fake timestamp when there are no stories: callers
       // sort on this, and inventing `now` would float an empty world to the top.
       lastPlayedAt: stories[0]?.lastPlayedAt ?? '',
