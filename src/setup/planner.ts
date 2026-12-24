@@ -10,6 +10,7 @@
  * Everything it produces is a *proposal*. The UI shows it, the player edits it,
  * and only then does ingest run.
  */
+import { SOCIAL_PREDICATES } from '../packs/predicates.ts';
 import type { StyleContract } from '../domain/types.ts';
 import { defaultStyleContract } from '../domain/types.ts';
 import { adaptRequest, extractJson, type JsonSchema, type Provider } from '../providers/provider.ts';
@@ -86,7 +87,10 @@ most inviolable.
 
 Style: infer from how the player talks about what they want. If they named books
 or films, put those in comparables — naming a work carries more signal than any
-adjective.
+adjective. Pick each value from its list: pov first, third-limited,
+third-omniscient or second; tense past or present; register plain, clipped,
+lyrical, ornate or archaic; density sparse, balanced or rich; humor none, dry or
+absurd; pacing languid, steady or breakneck. genreLens is one or two words.
 
 Opening: one sentence describing where the first scene should start. Somewhere
 with immediate pressure, not a tavern at rest.
@@ -103,7 +107,14 @@ central tension that is already under strain when play begins.
 Rules:
 - ids must be of the form char:kebab-name, loc:kebab-name, fac:kebab-name,
   item:kebab-name, concept:kebab-name
-- every relation must use ids you defined
+- type is one of Character, Location, Faction, Item, Concept
+- every relation must use ids you defined, as subject PREDICATE object, with a
+  weight from 0 to 1. Relations decide who reacts when something happens, and a
+  predicate outside this list is ignored: ${SOCIAL_PREDICATES.join(', ')}. For
+  places and things, use PART_OF, HOLDS, KEPT_IN, CARRIES, LIVES_AT or WORKS_AT
+- write a sheet for every character, and give each a locationId: play opens where
+  the player character is, and only people at that place are in the first scene.
+  Put at least one other person there
 - the player character needs ranked vows: concrete, breakable commitments that a
   game master could refuse an action against
 - give two or three open threads, each with several possible resolutions, never

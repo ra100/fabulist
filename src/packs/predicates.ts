@@ -59,6 +59,7 @@ export const PREDICATES: PredicateDef[] = [
 
   // --- loyalty and obligation
   { predicate: 'LOYAL_TO', stance: 'loyal', note: 'would take a cost for the object' },
+  { predicate: 'ALLIED_WITH', stance: 'loyal', note: 'on the same side; what Pass B reads most often' },
   { predicate: 'SERVES', stance: 'loyal', note: 'formal subordination, not necessarily affection' },
   { predicate: 'MENTORS', stance: 'loyal', note: 'subject teaches object' },
   { predicate: 'TRUSTS', stance: 'loyal', note: 'directional; being trusted is not trusting' },
@@ -71,6 +72,8 @@ export const PREDICATES: PredicateDef[] = [
   { predicate: 'RIVAL_OF', stance: 'hostile', note: 'competes with; not necessarily hatred' },
   { predicate: 'HATES', stance: 'hostile', note: 'personal, not political' },
   { predicate: 'HUNTS', stance: 'hostile', note: 'actively pursuing the object' },
+  { predicate: 'DISTRUSTS', stance: 'hostile', note: 'by pattern this read as TRUSTS, and so as loyal' },
+  { predicate: 'KILLED', stance: 'hostile', note: 'subject killed object' },
   { predicate: 'SUSPECTS', stance: 'hostile', note: 'believes the object guilty of something' },
 
   // --- observation
@@ -135,8 +138,15 @@ export const PREDICATES: PredicateDef[] = [
   { predicate: 'FROM_WORLD', stance: null, note: 'origin, a species or cultural property, not a position' },
   { predicate: 'CONNECTS_TO', stance: null, note: 'route between two places' },
   { predicate: 'GOVERNED_BY', stance: null, note: 'a place answers to a faction' },
+  { predicate: 'LOCATED_IN', stance: null, note: 'where a thing or place is' },
+  { predicate: 'CREATED', stance: null, note: 'subject made object' },
+  { predicate: 'SEEKS', stance: null, note: 'subject is looking for object' },
+  { predicate: 'INVOLVED_IN', stance: null, note: 'took part in an event' },
   { predicate: 'MENTIONS', stance: null, note: 'weak wiki-derived association' },
 ];
+
+/** The predicates that make someone react, for prompts that ask a model to write edges. */
+export const SOCIAL_PREDICATES = PREDICATES.filter((p) => p.stance !== null).map((p) => p.predicate);
 
 const BY_NAME = new Map(PREDICATES.map((p) => [p.predicate, p]));
 
