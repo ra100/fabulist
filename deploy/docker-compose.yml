@@ -70,10 +70,8 @@ services:
       # or by adding it to app.env (which `env_file` already loads) if an
       # absolute path elsewhere on the disk is preferred.
       #
-      # The container runs as root (no USER in the Dockerfile), so files
-      # written here are root-owned on the host. `sudo` to browse/copy
-      # directly, or keep using `docker cp` if that's inconvenient — both
-      # still work.
+      # The container runs as uid 1000 (USER node in the Dockerfile), so this
+      # directory has to be writable by it; `deploy.sh` chowns it when needed.
       - ${FABULIST_DATA_DIR:-./fabulist-data}:/data
     healthcheck:
       # `/api/health`, and strictly 200 — not `/api/meta` with "anything under 500".

@@ -307,7 +307,7 @@ function ChatPanel({ tab }: { tab: ChatTab }) {
       <>
         <ol className="lp-steps">
           <li>
-            In Claude, open <b>Settings → Connectors</b> and choose <b>Add custom connector</b>.
+            In Claude, open <b>Customize → Connectors</b>, then <b>Add</b> and <b>Add custom connector</b>.
           </li>
           <li>Paste the server URL. Claude registers itself as an OAuth client; there is nothing to create by hand on either side.</li>
           <li>Sign in on the consent screen that opens, and approve access to your worlds.</li>
@@ -330,14 +330,17 @@ function ChatPanel({ tab }: { tab: ChatTab }) {
       <>
         <ol className="lp-steps">
           <li>
-            In ChatGPT, open <b>Settings → Connectors</b> and add a custom MCP server.
+            In ChatGPT, open <b>Settings → Apps &amp; Connectors → Advanced settings</b> and turn on{' '}
+            <b>Developer mode</b>. In a workspace, an admin has to allow it first.
           </li>
-          <li>Paste the same URL. Same wire format, same OAuth handshake — this is one server, not two integrations.</li>
+          <li>
+            Back in <b>Apps &amp; Connectors</b>, choose <b>Create</b>.
+          </li>
+          <li>Paste the same URL and pick OAuth. Same wire format, same OAuth handshake — this is one server, not two integrations.</li>
         </ol>
         <p className="lp-note">
-          The general connector path works unmodified. ChatGPT’s <i>deep research</i> surface
-          additionally expects a <code>search</code>/<code>fetch</code> compatibility pair, which is not
-          implemented yet — so Fabulist will not appear in that particular picker until it is.
+          ChatGPT moves these menus from time to time; look for developer mode and custom connectors. The{' '}
+          <code>search</code>/<code>fetch</code> pair its research tools expect is included.
         </p>
       </>
     );
@@ -376,12 +379,14 @@ function ChatPanel({ tab }: { tab: ChatTab }) {
         label="enable /mcp"
         code={`# one static bearer, constant-time compared
 export MCP_DEV_TOKEN=$(openssl rand -hex 32)
-pnpm serve
 
 # or verify real tokens against any RFC 8414 issuer
 export MCP_OAUTH_ISSUER=https://your-tenant.authkit.app
 export MCP_OAUTH_AUDIENCE=client_01...
-export MCP_RESOURCE_URL=https://your-host/mcp`}
+export MCP_RESOURCE_URL=https://your-host/mcp
+
+# then start it, with FABULIST_PG set as in "run it" below
+pnpm serve`}
       />
       <p className="lp-note">
         With neither variable set the route does not exist — it is never mounted-but-open. On any
@@ -395,9 +400,9 @@ export MCP_RESOURCE_URL=https://your-host/mcp`}
 }
 
 const TOOLS: Array<[string, string, string]> = [
-  ['propose_turn', 'write', 'Runs the real pipeline: classify, integrity gate, referee verdict, director move, delta extraction. Returns the scene frame for your model to narrate.'],
+  ['propose_turn', 'write', 'Runs the gates: classify, integrity, referee verdict, director move. Returns the scene frame for your model to narrate.'],
   ['commit_narration', 'write', 'Hands the prose back. It goes through the same prose gate, extraction and commit as a turn narrated in-process.'],
-  ['resolve_interrupt', 'write', 'Answers the integrity gate when a turn was stopped rather than written.'],
+  ['resolve_interrupt', 'write', 'Answers the integrity gate when a turn was stopped. An override returns the scene frame to narrate.'],
   ['get_scene_frame', 'read', 'The budgeted frame a narrator role would receive — entities, threads and recent turns actually in scope.'],
   ['get_state', 'read', 'Session, counts, pending consequences, token usage.'],
   ['get_cast · get_entity', 'read', 'Sheets, locks, appearance, relations.'],
@@ -672,9 +677,9 @@ export function Landing() {
                 a view of state, so it does not matter which model renders it.
               </p>
               <p className="lp-p">
-                Which means for that turn the server makes <b>zero model calls</b>. Your subscription
-                writes the prose; the graph remembers what it meant. There is no key to add and no
-                per-turn cost on this side.
+                Which means the longest and most expensive call, <b>the prose</b>, runs on your
+                subscription. The gates around it still make short calls to whichever model this server,
+                or your own provider key, is set to use; the graph remembers what it all meant.
               </p>
             </div>
             <Endpoint />
@@ -730,14 +735,14 @@ export function Landing() {
           <p className="lp-note">
             The a/b/c/d gate survives the move to a chat window as a two-call exchange:{' '}
             <code>propose_turn</code> returns the interrupt instead of a committed turn, your chat puts
-            the choice to you in plain language, and <code>resolve_interrupt</code> commits what you
-            decided.
+            the choice to you in plain language, and <code>resolve_interrupt</code> carries your answer
+            back. Override it and you get the scene to write, saved by <code>commit_narration</code> like
+            any other turn.
           </p>
           <p className="lp-note caveat">
-            One thing to know before pointing a shared account at it: a verified token is not yet tied
-            to per-user world access, so any valid token sees the world that server has open. That is
-            fine for one operator and it is not yet a multi-tenant boundary. Said here rather than
-            discovered later.
+            One thing to know before running your own: with OAuth, a token reaches only the stories of
+            the account behind it. The static <code>MCP_DEV_TOKEN</code> names nobody, so anyone holding
+            it acts as the one local user. Use it on your own machine, not for a shared server.
           </p>
         </Section>
 
@@ -755,19 +760,22 @@ export function Landing() {
 cd fabulist
 pnpm install
 pnpm build:web
+pnpm pg:start         # needs PostgreSQL installed
+export FABULIST_PG='postgres://postgres@localhost:5433/fabulist_dev?host=/tmp'
 pnpm serve            # http://127.0.0.1:4317`}
             />
             <Snippet
-              label="or docker"
-              code={`docker run -p 4317:4317 \\
-  -v ./fabulist-data:/data \\
-  ra100/fabulist:latest`}
+              label="or without postgres"
+              code={`# the older file-based server; a few newer
+# controls are missing, and a banner says which
+pnpm serve-sqlite`}
             />
           </div>
           <p className="lp-p">
             An empty save opens a setup wizard. It asks three things — where are we playing, where and
             when in it, and who are you — and turns the answers into a world. Nothing is read or spent
-            before you have seen a page count and a cost. The fastest route through is the built-in
+            before you have seen a page count and a cost. To put it on a server, with Docker or without, follow{' '}
+            <a href={`${REPO}/blob/main/deploy/README.md`}>the deploy guide</a>. The fastest route through is the built-in
             example: Saint Verrow, a monastery under a secular garrison.
           </p>
 
@@ -916,8 +924,8 @@ dropped: 18 unevidenced, 12 off-vocabulary, 11 unknown target`}
               are listed with the same care as the features.
             </p>
             <p className="lp-p sm">
-              Node 26 runs the TypeScript directly, so there is no backend build step. 736 tests, all
-              offline. Set in Hoefler Text and Seravek, on iron gall.
+              Node 26 runs the TypeScript directly, so there is no backend build step, and the whole test
+              suite runs offline. Set in Hoefler Text and Seravek, on iron gall.
             </p>
           </div>
           <div className="lp-foot-links">

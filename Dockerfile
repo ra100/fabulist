@@ -1,4 +1,5 @@
-# Fabulist — single-process Node app, SQLite files under /data.
+# Fabulist — single-process Node app. State lives in Postgres (FABULIST_PG);
+# /data holds images and any SQLite worlds still to be imported.
 #
 # No native deps, no build step for the backend (Node 26 runs .ts directly —
 # see PLAN.md's stack decisions), so the only real build work is the web UI.

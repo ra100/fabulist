@@ -16,11 +16,23 @@ plan. This is how to run it.
 
 ## Quick start
 
+You need Node 26.12 or newer, [pnpm](https://pnpm.io), and PostgreSQL installed locally
+(`pnpm pg:start` uses its binaries to run a throwaway cluster under `data/pgdev`; it does not
+touch a database you already have).
+
 ```bash
 pnpm install
 pnpm build:web
+pnpm pg:start             # a local Postgres on port 5433
+export FABULIST_PG='postgres://postgres@localhost:5433/fabulist_dev?host=/tmp'
 pnpm serve                # http://127.0.0.1:4317
 ```
+
+`FABULIST_PG` can live in `.env` instead, and can point at any Postgres you run yourself.
+
+No Postgres? `pnpm serve-sqlite` runs the previous, file-based server. It is on its way out and
+the page has outgrown it, so newer controls (personal provider keys, encrypted stories, usage)
+are missing there and a banner says so.
 
 `/welcome` is the public landing page — what this is, how to connect a chat client to it,
 and how to run it yourself. When login is required it is what a signed-out browser gets at
@@ -46,7 +58,8 @@ Everything runs offline on a deterministic mock provider by default — no API k
 network. The mock writes deliberately plain prose; it exists to prove the machinery, not to
 write well. Point the engine at a real model when you want prose (see **Providers**).
 
-Terminal is still there if you prefer it:
+Terminal is still there if you prefer it. It plays a SQLite save, separate from the stories in
+`pnpm serve`:
 
 ```bash
 pnpm seed                 # the sample world
@@ -143,6 +156,10 @@ off-key.
 
 World facts get the opposite default. Mention a tavern that does not exist and it is
 quietly created and real from then on.
+
+Start a line with `ooc:` to talk to the book rather than act in it: `ooc: slow this down` or
+`ooc: make the captain more suspicious`. It costs no turn. It is recorded as a directive that
+steers the next few scenes, and you can see or drop it in the **threads** view.
 
 ---
 
@@ -411,10 +428,9 @@ you the composed prompt to paste elsewhere.
 
 Two fields are deliberately not editable at runtime. `dbPath` would leave the UI talking to
 a database the engine is not using, and a context window below 64k is refused outright
-rather than accepted into a frame budget that assumes it. `dbPath` is now only the *boot*
-choice and the migration source: worlds live in `data/worlds/<slug>/`, and switching between
-them at runtime goes through **library → worlds**, which closes one database and opens
-another rather than editing config.
+rather than accepted into a frame budget that assumes it. `dbPath` only matters to the SQLite
+tools (`pnpm play`, `pnpm serve-sqlite`). `pnpm serve` keeps every world in Postgres, and
+**library** chooses which story is open and which worlds it reads.
 
 Provider setup is part of first run, not something to discover afterwards. The wizard's
 first screen states which model will write, and **set up a model…** opens a step with the
@@ -427,7 +443,7 @@ If the page and the server disagree — `dist/` rebuilt while an older `pnpm ser
 running — a banner says so and names a missing route, rather than leaving you with a control
 that 404s. `GET /api/meta` reports the route inventory the running build actually serves.
 
-For a throwaway session, `pnpm serve --memory` uses an in-memory database *and* a throwaway
+For a throwaway session, `pnpm serve-sqlite --memory` uses an in-memory database *and* a throwaway
 config under `data/`, so switching profile or keeping a provider spec while poking at the UI
 does not edit your real `fabulist.config.json`. `--config=<path>` sets it explicitly.
 
@@ -560,18 +576,20 @@ role. The degradation path follows from that.
 
 ## What the inspector shows
 
-Seven views, all of it a debugger for the world model.
+Nine views, most of them a debugger for the world model.
 
 - **book** — both registers per turn, pin passages you like
+- **timeline** — the committed turns in order, and where to rewind or branch
 - **graph** — canon vs chronicle, emergent nodes ringed, edge weight rendered as proximity
 - **cast** — sheets with per-field lock toggles; a locked field is ground truth the AI may not overwrite
 - **threads** — tension dials, plus a directive panel that reports its recalculation diff
 - **causality** — what your acts set in motion, indented by depth, with a spoiler curtain
 - **facts** — who knows what, who merely suspects, and who believes a distorted version
-- **settings** — style contract, knobs, style anchors
+- **library** — your stories and the worlds they read; start, open, rename or delete one
+- **settings** — style contract, knobs, style anchors, models
 
-Plus the setup wizard, which replaces the top bar until a world exists. `new` in the top
-bar discards the current world and reopens it.
+Plus the setup wizard, which opens on its own until a world exists. Starting something new from
+the library leaves what you already have alone.
 
 ---
 
@@ -750,14 +768,17 @@ any hand-editing of a save.
 
 ### Copying a save
 
+This is for SQLite saves. Back up what `pnpm serve` holds with `pg_dump`; see
+[`deploy/README.md`](deploy/README.md).
+
 ```bash
 pnpm backup                          # data/backups/<stamp>.db (+ -images/)
 pnpm backup --to=data/before-ingest  # an explicit name
 pnpm backup path/to/other.db         # a save other than the configured one
 ```
 
-**Do not use `cp`.** A save in WAL mode is three files while open — `.db`, `-wal`, `-shm`
-— and the main file can be arbitrarily stale. This is not a stale-by-a-few-rows problem:
+**Do not use `cp`.** A save in WAL mode is three files while open — `.db`, `-wal`, `-shm` —
+and the main file can be arbitrarily stale. This is not a stale-by-a-few-rows problem:
 with a live connection open, copying the `.db` alone produces a database with **no tables
 at all**, because the schema itself is still in the sidecar. There is a test that asserts
 exactly that, because it is too surprising to leave as a comment.
@@ -807,7 +828,7 @@ recipe rather than a content payload.
 ## Linting
 
 ```bash
-pnpm lint                 # errors fail; 21 documented warnings do not
+pnpm lint                 # errors fail; warnings do not
 pnpm lint:fix             # apply the safe fixes
 pnpm format <path>        # format one file or directory, never the whole repo
 ```
@@ -988,7 +1009,7 @@ are retained as implementation evidence and constraints.
   a live lookup). Real prose is now flowing end to end; see `.design/GAPS.md` §4.1 for the
   full account, including what Pass A itself still gets wrong (infobox markup leaking into
   summaries; species and real-world pages surfacing as character candidates).
-- **Multiple stories per world.** A world file can hold more than one independent
+- **Multiple stories per world.** A world can hold more than one independent
   playthrough — canon shared, everything else isolated per `story_id` — with a
   same-file fork primitive (`forkStory`) for both a fresh new story and a
   scene-boundary continuation of an existing one, reachable end to end: a "library"
@@ -997,15 +1018,8 @@ are retained as implementation evidence and constraints.
   See `.design/GAPS.md` §2.3 for the full account, including a real id-collision bug
   found and fixed in the fork's copy-forward (nothing had tested that path before it
   shipped).
-- **Multiple worlds.** Opening a *different* world — a different fandom entirely —
-  no longer means editing config and restarting. A world is now a self-contained
-  directory (`data/worlds/<slug>/world.db` plus its own `images/`), discovered by
-  scanning rather than tracked in an index that could disagree with the disk, and
-  `CurrentWorld` swaps the database handle live: `POST /api/worlds/:slug/switch`
-  closes one file and opens another, and every consumer follows because they all
-  resolve through the same story getter that already existed for story switching.
-  Both axes are in the "library" tab, each row stating whether it is the open one —
-  the absence of that marker, not the absence of the feature, was what made
-  switching look impossible. Creating a world leaves the current one untouched and
-  starts empty, so switching into it opens the setup wizard; a pre-existing
-  `data/fabulist.db` is migrated into the new layout automatically on first boot.
+- **Multiple worlds.** Opening a *different* world needs no config edit and no restart. On
+  Postgres a world is a set of rows, a story names the worlds it reads (more than one makes a
+  crossover), and both are chosen in the "library" tab. The SQLite server keeps the older shape:
+  one directory per world (`data/worlds/<slug>/world.db` plus its own `images/`), found by
+  scanning, with one open at a time. `pnpm serve` imports those on first boot.
