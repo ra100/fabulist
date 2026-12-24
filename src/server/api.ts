@@ -1212,9 +1212,17 @@ route('GET', '/api/worlds', (_req, res, { currentWorld, dataRoot }) => {
       title: w.title,
       storyCount: w.storyCount,
       entityCount: w.entityCount,
+      edgeCount: w.edgeCount,
       lastPlayedAt: w.lastPlayedAt,
       bytes: w.bytes,
       current: w.slug === open,
+      // The library page reads the Postgres shape. A file world has one reader and
+      // no recorded wikis, and without these the page fails to render at all.
+      reading: w.slug === open,
+      sources: [],
+      lastRefreshedAt: null,
+      visibility: 'public',
+      role: 'owner',
     })),
   });
 });
