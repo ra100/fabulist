@@ -1211,7 +1211,10 @@ function BookTab({
         await reloadBook();
         await onChanged();
       } else if (o.kind === 'answered') {
+        setInput('');
         setNotes([o.text]);
+        // An out-of-character instruction was recorded as a directive.
+        await onChanged();
       } else if (o.kind === 'blocked') {
         setNotes([
           `the world model refused that: ${o.reason}`,
