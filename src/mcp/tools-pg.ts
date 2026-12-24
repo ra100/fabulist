@@ -42,7 +42,7 @@ import type { Db } from '../db/pg.ts';
 import { createStory, getStory, listStories, listStoriesForUserWithPrivateValues } from '../store/world-pg.ts';
 import { assertPrivateStoryCreationReady } from '../store/private-story-migration-pg.ts';
 import type { SessionUser } from '../auth/config.ts';
-import type { Directive, StyleContract, Knobs, VisualStyle, EntityId, EntityType, Trigger, Visibility } from '../domain/types.ts';
+import type { Directive, FactKnowledge, StyleContract, Knobs, VisualStyle, EntityId, EntityType, Trigger, Visibility } from '../domain/types.ts';
 import { commitNarration, playTurn, recommitNarration } from '../application/play-pg.ts';
 import { appliedCounts, buildGuide, upkeepFor } from './upkeep.ts';
 import type { ImageProvider } from '../providers/image.ts';
@@ -518,7 +518,20 @@ export async function getThreadsTool(ctx: McpToolContext) {
 
 export async function getFactsTool(ctx: McpToolContext, args: { limit?: number }) {
   const world = await ctx.world();
-  return { facts: await world.chronicle.facts(args.limit ?? 200) };
+  const facts = await world.chronicle.facts(args.limit ?? 200);
+  const knowers = new Map<string, FactKnowledge[]>();
+  for (const f of facts) knowers.set(f.id, await world.chronicle.knowersOf(f.id));
+  const names = await world.graph.getMany([...knowers.values()].flat().map((k) => k.entityId));
+  return {
+    facts: facts.map((f) => ({
+      ...f,
+      knowers: (knowers.get(f.id) ?? []).map((k) => ({
+        entityId: k.entityId,
+        name: names.get(k.entityId)?.name ?? k.entityId,
+        level: k.level,
+      })),
+    })),
+  };
 }
 
 export async function getBookTool(ctx: McpToolContext, args: { limit?: number }) {
@@ -605,6 +618,9 @@ export async function startStoryTool(
 
 // ---------------------------------------------------------- the turn tools
 
+const WRITE_THEN_COMMIT =
+  'Write the prose from narratorSystemPrompt + sceneFrame, then call commit_narration with it and this resumeToken. Nothing is saved until you do.';
+
 /**
  * `propose_turn`. Runs classify/integrity/referee/direct exactly as a normal
  * turn would (`Engine.takeTurn`), then always stops before this engine's own
@@ -644,8 +660,7 @@ export async function proposeTurnTool(ctx: McpToolContext, args: { text: string;
       // Stated in the payload, not only in the tool description and the server
       // instructions: a client that ignored both still gets told, at the exact
       // moment it matters, that stopping here throws the turn away.
-      nextStep:
-        'Write the prose from narratorSystemPrompt + sceneFrame, then call commit_narration with it and this resumeToken. Nothing is saved until you do.',
+      nextStep: WRITE_THEN_COMMIT,
       resumeToken: outcome.resumeToken,
       narratorSystemPrompt: outcome.system,
       sceneFrame: outcome.user,
@@ -673,7 +688,7 @@ export async function proposeTurnTool(ctx: McpToolContext, args: { text: string;
       status: 'answered' as const,
       upkeep,
       nextStep:
-        'This was a question about the world, not an action. Relay the answer; there is nothing to narrate or commit.',
+        'This was a question about the world or an instruction about the story, not an action. Relay the text; there is nothing to narrate or commit.',
       text: outcome.text,
     };
   }
@@ -740,7 +755,7 @@ export async function commitNarrationTool(
     return {
       status: 'blocked' as const,
       nextStep:
-        'Nothing was committed. Fix what the issues name (the prose, or the world you passed), then call propose_turn again for a fresh token.',
+        'Nothing was committed. Fix what the issues name (the prose, or the world you passed), then call commit_narration again with the same resumeToken.',
       upkeep,
       reason: outcome.reason,
       issues: outcome.validation.issues.filter((i) => !i.repaired),
@@ -788,16 +803,20 @@ export async function resolveInterruptTool(
   // distinction is authorial intent the divergence ledger records, not a
   // different code path.
   const world = await ctx.world();
+  const providers = await requestRegistry(ctx, world);
+  const upkeep = upkeepFor(providers);
   const outcome = await ctx.engine.takeTurn(args.originalText, {
     narrateExternally: true,
     overrideIntegrity: true,
     world,
-    providers: await requestRegistry(ctx, world),
+    providers,
     ...(args.actorId ? { actorId: args.actorId } : {}),
   });
   if (outcome.kind === 'awaiting-narration') {
     return {
       status: 'awaiting-narration' as const,
+      upkeep,
+      nextStep: WRITE_THEN_COMMIT,
       resumeToken: outcome.resumeToken,
       narratorSystemPrompt: outcome.system,
       sceneFrame: outcome.user,
@@ -1316,6 +1335,7 @@ export async function closeSceneTool(ctx: McpToolContext) {
     const nowScene = closedScene + 1;
     const result = await compactor.onSceneClosed(transactionWorld, closedScene);
     await transactionWorld.session.set({ scene: nowScene, turn: 0 });
+    await transactionWorld.directives.expire(nowScene);
     await transactionWorld.chronicle.upsertScene(nowScene, { chapter: compactor.chapterOf(nowScene) });
     const summary = (await transactionWorld.chronicle.scenes()).find((s) => s.scene === closedScene)?.summary ?? null;
     return {

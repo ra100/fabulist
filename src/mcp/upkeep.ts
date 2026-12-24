@@ -46,8 +46,10 @@ The normal loop is two calls, and skipping the second one loses the turn:
      upkeepChecklist). With \`upkeep: "server"\`, omit it; the server extracts the change from your prose.
 Two other outcomes from (a): \`interrupted\` means the action breaks something the character has
 established about themselves — show the player the options and call \`resolve_interrupt\`, not
-\`commit_narration\`. \`answered\` means the input was a question about the world, not an action;
-there is nothing to narrate.
+\`commit_narration\`. \`answered\` means the input was a question about the world, or an
+out-of-character instruction that is now a directive; relay the text, there is nothing to narrate.
+If \`commit_narration\` comes back \`blocked\`, nothing was saved: fix what it names and call it again
+with the same \`resumeToken\`.
 Prefer \`play\` instead of (a)+(b) only if you want this server's own model to write the prose.
 
 Keeping the book shaped
@@ -67,11 +69,11 @@ dead taking part in an event. With \`upkeep: "agent"\` an omitted or empty \`eve
 from your prose with the present cast, so a missing event list never blocks.`;
 
 const UPKEEP_CHECKLIST = [
-  'Cast: add anyone or anything new in entityUpserts (id "type:kebab-name"), after search_entities shows it does not already exist. Sheet changes (wounds, allegiance, appearance) go through update_sheet between turns.',
+  'Cast: add anyone or anything new in entityUpserts (id "type:kebab-name"), after search_entities shows it does not already exist. For a death, upsert them with props { status: "dead" }; an upsert keeps whatever it does not mention. Sheet changes (wounds, allegiance, appearance) go through update_sheet between turns.',
   'Relationships: edgeAsserts for a typed relation the prose establishes; edgeRetires only for a live edge that ended; relationshipUpdates for trust/affection/respect shifts between two characters.',
   'Facts: factsLearned for information a character now holds, listing exactly who is in knownBy and who is only in suspectedBy. Use record_fact for a fact you missed.',
   `Threads: use threadUpdates with the existing thread id to advance a clue or development of the same question. Open at most one genuinely distinct thread per turn and keep no more than ${ACTIVE_THREAD_BUDGET} open; at capacity, advance an existing thread instead. Set status "resolved"/"abandoned" only when the prose earns it.`,
-  'Conditions: conditionUpdates for mood, injuries, location or presentWith of anyone the prose changes.',
+  'Conditions: conditionUpdates for anyone the prose changes, as { entityId, patch } where patch holds locationId, mood, intent, injuries, inventory or presentWith. The last three replace the old list. When the player moves, patch their locationId to the new place (and that of everyone who goes along): the scene follows it.',
   'Vows: vowBreaks when a character breaks a vow they hold.',
   'Events: events with participants and significance 0..1; omit to record one event from the prose with the present cast. sceneAdvance: true only when place or time changes.',
   'Consequences are seeded automatically from significant events after each commit. Use add_consequence only for a reaction the prose sets up that the graph cannot infer; its causeEventId is an events[].id from the commit result.',
@@ -148,7 +150,12 @@ export const worldDeltaInput = z.object({
   ).optional(),
   edgeAsserts: list(z.object({ subject: id(), predicate: id(), object: id(), weight: z.number().min(0).max(1).optional() })).optional(),
   edgeRetires: list(z.object({ subject: id(), predicate: id(), object: id() })).optional(),
-  conditionUpdates: list(z.object({ entityId: id(), patch: bag() })).optional(),
+  conditionUpdates: list(
+    z.object({
+      entityId: id(),
+      patch: bag().describe('Any of locationId, mood, intent (text) and injuries, inventory, presentWith (lists). Other keys are ignored.'),
+    }),
+  ).optional(),
   relationshipUpdates: list(
     z.object({
       fromId: id(),

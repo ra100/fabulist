@@ -10,6 +10,7 @@
  * tool invocation, so destroying that pair after each request can make the
  * first tools/call look like a dead connector even though tools/list worked.
  */
+import { APP_VERSION } from '../version.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -168,7 +169,7 @@ function serverInfo(resourceUrl: string) {
   return {
     name: 'fabulist',
     title: 'Fabulist',
-    version: '0.1.0',
+    version: APP_VERSION,
     description: 'A state-first fiction engine: the prose is a view, the world is the graph underneath.',
     icons: [
       icon('/favicon.svg', 'image/svg+xml', ['any']),
@@ -428,7 +429,7 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
     'get_facts',
     {
       description:
-        'Facts established as true in the current story\u2019s world (not who knows them \u2014 see the epistemics fields on get_cast for that).',
+        'Facts established as true in the current story\u2019s world with who knows, suspects or is wrong about each one (knowers).',
       inputSchema: { limit: z.number().int().positive().max(1000).optional() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -504,12 +505,13 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
         'you (the calling model) write the prose yourself from the returned narratorSystemPrompt + sceneFrame, then call commit_narration with it. ' +
         "If the action would breach the character's own established contract (a vow, a settled trait), this returns status 'interrupted' with the " +
         'options a human author would see; call resolve_interrupt with one of them rather than commit_narration. ' +
-        "If the input was an out-of-fiction question about the world rather than an action, this returns status 'answered' with the answer directly \u2014 nothing to narrate.",
+        "If the input was an out-of-fiction question about the world rather than an action, this returns status 'answered' with the answer directly \u2014 nothing to narrate. " +
+        "An out-of-character instruction (\"ooc: slow this down\") is recorded as a directive and also returns 'answered'.",
       inputSchema: {
         text: z.string().max(MAX_TURN_INPUT_CHARS).describe("The player's turn, in their own words \u2014 shorthand is fine."),
         actorId: z.string().optional().describe('Override which character acts; defaults to the player character.'),
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async ({ text, actorId }) => toolResult(await proposeTurnTool(ctx, { text, actorId })),
   );
@@ -720,7 +722,7 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
         text: z.string().max(MAX_DIRECTIVE_CHARS).describe('The directive itself, in plain language.'),
         scope: z.enum(['scene', 'chapter', 'campaign']).optional().describe('Defaults to "chapter".'),
         strength: z.enum(['hint', 'push', 'mandate']).optional().describe('Defaults to "push".'),
-        lifetimeScenes: z.number().int().positive().optional().describe('Defaults to 5.'),
+        lifetimeScenes: z.number().int().positive().optional().describe('How many scenes it steers before it retires. Defaults to 5.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -770,7 +772,7 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
     {
       description:
         'Merge a partial patch over the current story\u2019s dials \u2014 canon fidelity, character strictness, pacing, danger, ' +
-        'NPC agency, propagation depth, ignorance budget, prose density. Only the fields provided change.',
+        'NPC agency, propagation depth, ignorance budget. Only the fields provided change.',
       inputSchema: {
         canonFidelity: z.enum(['strict', 'flexible', 'au']).optional(),
         characterStrictness: z.enum(['permissive', 'coaching', 'strict', 'iron']).optional(),
@@ -779,7 +781,10 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
         npcAgency: z.number().optional(),
         propagationDepth: z.number().int().min(1).max(5).optional(),
         ignoranceBudget: z.number().optional(),
-        proseDensity: z.number().optional(),
+        proseDensity: z
+          .number()
+          .optional()
+          .describe('Has no effect; kept for older clients. Set density with update_style instead.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -893,9 +898,8 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
     'branch_story_to_file',
     {
       description:
-        'Render the story so far as a manuscript and return it as text. Replaces branch_story_to_file, which copied the ' +
-        'save file on disk \u2014 there are no world files now. To branch within a world use fork_story; this is for getting ' +
-        'the prose out.',
+        'Render the story so far as a manuscript and return it as text. Despite the name it makes no branch and writes no ' +
+        'file: to branch a story use fork_story.',
       inputSchema: {
         format: z.enum(['markdown', 'text']).optional().describe('Defaults to markdown.'),
         title: z.string().optional().describe('Title for the manuscript; defaults to the world title.'),
@@ -1237,8 +1241,8 @@ function buildServer(ctx: McpToolContext, resourceUrl: string): McpServer {
                     '  out are not recorded; spot-check with get_entity (its neighbours field) that an edge landed.',
                   ]),
               '- Respect pace and stakes: before improvising tone or intensity, check get_state\u2019s knobs',
-              '  (danger, pacing, characterStrictness, canonFidelity, propagationDepth, ignoranceBudget,',
-              '  proseDensity) and get_threads\u2019 stakes/tension for every open thread. Follow those dials —',
+              '  (danger, pacing, characterStrictness, canonFidelity, propagationDepth, ignoranceBudget)',
+              '  and get_threads\u2019 stakes/tension for every open thread. Follow those dials —',
               '  do not silently drift them. update_knobs/update_thread exist for when the player explicitly',
               '  asks to change one.',
               '- If generate_portrait or generate_scene_illustration fail with "no image provider configured",',
