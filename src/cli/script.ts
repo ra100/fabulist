@@ -48,7 +48,7 @@ export async function runScript(
     world,
     providers: registry,
     deepening: sqlitePlayDeepeningResolver(),
-    proseGate: makeProseGate({ threshold: cfg.proseLintThreshold, blocklist: cfg.blocklist }),
+    proseGate: makeProseGate({ rewrite: true, threshold: cfg.proseLintThreshold, blocklist: cfg.blocklist }),
   });
 
   const result: ScriptResult = {

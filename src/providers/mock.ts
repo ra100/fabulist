@@ -258,12 +258,13 @@ export class MockProvider implements Provider {
   private humanize(prompt: string): string {
     const draft = prompt.match(/<draft>([\s\S]*?)<\/draft>/)?.[1] ?? '';
     // Strip the tells the deterministic linter flags, so the repair path is exercised.
-    return draft
+    const revised = draft
       .replace(/\s*—\s*/g, ', ')
       .replace(/\b(a )?(testament|tapestry) (to|of)\b/gi, 'a result of')
       .replace(/\bit'?s not just ([^,;.]+)[,;] it'?s\b/gi, '$1 is')
       .replace(/\b(let out|released) a breath (he|she|they) didn'?t know (he|she|they) w(as|ere) holding\b/gi, 'exhaled')
       .trim();
+    return `The draft leans on stock phrasing.\n---\n${revised}`;
   }
 
   /**

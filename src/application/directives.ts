@@ -1,4 +1,5 @@
 import type { Directive } from '../domain/types.ts';
+import { MAX_DIRECTIVE_CHARS } from '../server/contracts.ts';
 
 export interface DirectiveDraft {
   text: string;
@@ -25,7 +26,8 @@ export async function createDirective(repository: DirectiveRepository, draft: Di
     text: draft.text,
     scope: draft.scope ?? 'chapter',
     strength: draft.strength ?? 'push',
-    lifetimeScenes: draft.lifetimeScenes ?? 5,
+    // An explicit null means it never expires.
+    lifetimeScenes: draft.lifetimeScenes === undefined ? 5 : draft.lifetimeScenes,
     status: 'active',
     createdScene: await repository.currentScene(),
   });
@@ -39,4 +41,25 @@ export async function createDirective(repository: DirectiveRepository, draft: Di
       loweredThreadTitles: diff.loweredThreads.map((id) => titles.get(id) ?? id),
     },
   };
+}
+
+/** The instruction inside out-of-character input, without the marker that introduced it. */
+export function directiveText(rawInput: string): string {
+  return rawInput
+    .trim()
+    .replace(/^(?:\[|\()?\s*(?:ooc\b|note:|\/\/)[\s:,-]*/i, '')
+    .trim()
+    .slice(0, MAX_DIRECTIVE_CHARS);
+}
+
+/** What to tell the player once their out-of-character instruction is a directive. */
+export function directiveNote(
+  directive: Directive,
+  diff: { raisedThreadTitles: string[]; loweredThreadTitles: string[] },
+): string {
+  const parts = [`Noted as a direction for the story, not something your character does: "${directive.text}"`];
+  if (directive.lifetimeScenes !== null) parts.push(`It steers the next ${directive.lifetimeScenes} scenes.`);
+  if (diff.raisedThreadTitles.length) parts.push(`Raised: ${diff.raisedThreadTitles.join('; ')}.`);
+  if (diff.loweredThreadTitles.length) parts.push(`Lowered: ${diff.loweredThreadTitles.join('; ')}.`);
+  return parts.join(' ');
 }

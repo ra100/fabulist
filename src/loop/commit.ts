@@ -11,8 +11,9 @@ import { summarizeDelta } from '../domain/turn-summary.ts';
 import { ACTIVE_THREAD_BUDGET, mergeOpenThread } from '../domain/thread-policy.ts';
 import { tx } from '../db/db.ts';
 import type { World } from '../store/index.ts';
+import { conditionWrites, mergeUpsert, playerDestination } from './delta-apply.ts';
 import { storyLayout } from './history.ts';
-import { agentDelta } from './roles.ts';
+import { agentDelta, spawnUpserts } from './roles.ts';
 import { carryAuthorisedVowBreaks, legacySteeredThread, STEER_BUMP, type ValidationResult } from './validate.ts';
 
 export interface CommitResult {
@@ -49,10 +50,7 @@ function applyDelta(
   const touched = new Set<EntityId>();
 
   for (const u of delta.entityUpserts) {
-    world.graph.upsert(
-      { ...u, provenance: `emergent:${scene}`, createdScene: scene, salience: 0.6 },
-      'chronicle',
-    );
+    world.graph.upsert(mergeUpsert(world.graph.get(u.id), u, scene), 'chronicle');
     touched.add(u.id);
   }
 
@@ -84,9 +82,17 @@ function applyDelta(
       touched.add(r.object);
     }
 
-    for (const c of delta.conditionUpdates) {
+    const session = world.session.get();
+    const destination = playerDestination(delta, session);
+    for (const c of conditionWrites(delta, session)) {
       world.cast.updateCondition(c.entityId, c.patch);
       touched.add(c.entityId);
+    }
+    // The scene follows the player. Everything downstream (the location card, who is
+    // on stage, on-enter consequences) reads the session, not the sheet.
+    if (destination) {
+      world.session.set({ currentLocationId: destination });
+      touched.add(destination);
     }
 
     for (const r of delta.relationshipUpdates) {
@@ -177,7 +183,8 @@ export function commitDelta(world: World, delta: Delta, visibility: Visibility =
     const result = applyDelta(world, delta, session.scene, session.turn, visibility);
     if (delta.sceneAdvance) {
       world.session.set({ scene: session.scene + 1, turn: 0 });
-      world.chronicle.upsertScene(session.scene + 1, {}, `raw:${session.scene + 1}`);
+      world.chronicle.upsertScene(session.scene + 1, { locationId: world.session.get().currentLocationId }, `raw:${session.scene + 1}`);
+      world.directives.expire(session.scene + 1);
     }
     return result;
   });
@@ -209,7 +216,8 @@ export function commitTurn(world: World, input: CommitTurnInput): CommitTurnResu
     if (input.threadId) world.threads.adjustTension(input.threadId, STEER_BUMP);
     if (input.delta.sceneAdvance) {
       world.session.set({ scene: activeScene + 1, turn: 0 });
-      world.chronicle.upsertScene(activeScene + 1, {}, `raw:${scene + 1}`);
+      world.chronicle.upsertScene(activeScene + 1, { locationId: world.session.get().currentLocationId }, `raw:${scene + 1}`);
+      world.directives.expire(activeScene + 1);
     } else {
       world.session.set({ turn: turnNo });
     }
@@ -236,7 +244,12 @@ export function recommitTurn(world: World, turnId: string, bookProse: string, ag
         ? legacySteeredThread(old, legacy, new Map(world.threads.all().map((t) => [t.id, t.tension])))
         : (old.meta.threadId ?? null);
       // Validated after the rewind so ids only the replaced delta introduced do not count as known.
-      const { delta, validation } = agentDelta(world, agentWorld, bookProse);
+      const { delta, validation } = agentDelta(
+        world,
+        agentWorld,
+        bookProse,
+        spawnUpserts(world, old.meta.referee?.spawn ?? []),
+      );
       if (!validation.ok) {
         rejected.validation = validation;
         throw new Error('delta failed validation');

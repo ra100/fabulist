@@ -26,8 +26,11 @@ import {
   buildSuggestFrame,
   presentIds,
   type FrameContext,
+  type SpawnedEntity,
 } from '../frame/builders.ts';
+import { SOCIAL_PREDICATES } from '../packs/predicates.ts';
 import { adaptRequest, extractJson, type CompletionResult, type Provider } from '../providers/provider.ts';
+import { spawnId } from './delta-apply.ts';
 import type { World } from '../store/index.ts';
 import { narrationOutputTokenBudget, narrationWordRange } from './narration-budget.ts';
 import { providerErrorFields, type ProviderCallTelemetry } from './provider-telemetry.ts';
@@ -36,9 +39,11 @@ import {
   coerceAgentDelta,
   coerceDelta,
   deltaSchema,
+  ENTITY_TYPES,
   directorSchema,
   integritySchema,
   intentSchema,
+  oneOf,
   refereeSchema,
   suggestSchema,
   validateDelta,
@@ -136,8 +141,18 @@ export async function jevFastCheck(
 // ------------------------------------------------------------------ classify
 
 const CLASSIFY_SYSTEM = `You classify a player's input in a role-play session.
-Decide whether it is an in-fiction action, spoken dialogue, an out-of-character
-directive to the game master, or a question about the world.
+Set class to one of:
+- action         the character does something, or tries to
+- dialogue       the character speaks
+- ooc-directive  the player, not the character, tells the game master how to steer
+                 the story ("ooc: slow this down", "make the captain betray us")
+- meta-query     the player asks what is true or recorded, and nothing happens
+Shorthand like "ask her about the letter" is dialogue or an action, not a query.
+When in doubt, choose action.
+
+action restates what they attempt in a short phrase, manner says how, targetNames
+lists the people, places or things it is aimed at, and dialogueGist is what they
+mean to say, or null.
 
 Set verbatim=true only when the player wrote finished prose in their character's
 voice that deserves to appear in the book unchanged. Shorthand and note-form
@@ -160,7 +175,7 @@ export async function classify(deps: RoleDeps, rawInput: string, actorId: Entity
     .filter((id): id is string => !!id);
 
   return {
-    class: (raw.class as Intent['class']) ?? 'action',
+    class: oneOf(raw.class, ['action', 'dialogue', 'ooc-directive', 'meta-query'], 'action'),
     actorId,
     action: typeof raw.action === 'string' ? raw.action : rawInput.slice(0, 120),
     targetIds,
@@ -219,7 +234,11 @@ export async function integrity(
     unknown
   >;
 
-  const distance = (raw.distance as CoherenceDistance) ?? 'in-character';
+  const distance = oneOf<CoherenceDistance>(
+    raw.distance,
+    ['in-character', 'stretch', 'off-key', 'contract-breach', 'incoherent'],
+    'in-character',
+  );
   const violatedVows = Array.isArray(raw.violatedVowIds)
     ? raw.violatedVowIds.map(String).filter((id) => sheet.contract.vows.some((v) => v.id === id && !v.broken))
     : [];
@@ -298,7 +317,14 @@ Escalate only as far as needed:
 - contradiction    only for a hard contradiction with established state
 
 If the player references something that does not exist but should, put it in
-'spawn' and allow it. Never refuse flatly.
+'spawn' and allow it. Never refuse flatly. Give each spawn a type: Character,
+Location, Faction, Item, Concept or Event. Do not spawn what is already listed.
+
+<knobs> holds the author's dials. canonFidelity decides how much weight the
+source material carries: 'strict' treats it as settled, so an act that would
+contradict it meets friction; 'flexible' lets small departures stand; 'au' means
+this story has left canon behind and only what happened in it binds. danger
+(0 to 1) sets how readily and how steeply the world charges a cost.
 
 Reply with JSON only.`;
 
@@ -313,14 +339,18 @@ export async function referee(deps: RoleDeps, rawInput: string, jevAccepted = fa
         .map((s) => s as Record<string, unknown>)
         .filter((s) => typeof s.name === 'string' && s.name.length > 0)
         .map((s) => ({
-          type: (String(s.type ?? 'Concept') as RefereeVerdict['spawn'][number]['type']),
+          type: oneOf(s.type, ENTITY_TYPES, 'Concept'),
           name: String(s.name),
           summary: String(s.summary ?? ''),
         }))
     : [];
 
   return {
-    ruling: (raw.ruling as RefereeVerdict['ruling']) ?? 'allow',
+    ruling: oneOf<RefereeVerdict['ruling']>(
+      raw.ruling,
+      ['allow', 'allow-with-cost', 'reinterpret', 'friction', 'contradiction'],
+      'allow',
+    ),
     reasoning: typeof raw.reasoning === 'string' ? raw.reasoning : '',
     cost: typeof raw.cost === 'string' ? raw.cost : null,
     spawn,
@@ -357,6 +387,16 @@ Keep no more than ${ACTIVE_THREAD_BUDGET} major threads active. Reuse a thread w
 a new clue belongs to its existing question. At the budget, do not seed another
 subplot; advance or close an existing thread, or choose a quiet beat. Never
 force a resolution just to make room.
+
+<knobs> holds the author's dials, from 0 to 1. danger: how much a move may
+threaten or cost. pacing: low lingers, high pushes events forward. npcAgency: how
+often others act on their own agendas. canonFidelity: 'strict' keeps developments
+consistent with the source material, 'flexible' bends it, 'au' ignores it.
+
+<pending-arrivals> lists reactions about to land. Those marked onscreen happen in
+front of the player: work one into the beat when it fits. For
+offscreen-discoverable, at most leave a trace they could notice. Never reveal or
+hint at offscreen-hidden.
 
 Honour active directives. A 'mandate' must be satisfied, but prefer to satisfy
 it through characters pursuing their own agendas rather than an event dropping
@@ -630,19 +670,42 @@ export async function narrate(
 const EXTRACT_SYSTEM = `You convert narrated prose into a structured state delta.
 
 This is the contract that keeps the world consistent: anything the prose implies
-but you omit did not happen. Record what changed, not what was described.
+but you omit did not happen. Record what changed, not what was described. Leave
+a list empty when nothing in it changed.
 
-Rules:
-- Use only entity ids listed in <known-ids>. To introduce something new, add it
-  to entityUpserts with a new id of the form type:kebab-name.
-- Record an event for anything consequential. Set significance 0..1.
+Ids: use only entity ids listed in <known-ids>. To introduce something new, add
+it to entityUpserts with a new id of the form type:kebab-name, using char, loc,
+fac, item or concept as the type, and use that id everywhere else.
+
+- events: one for anything consequential, with significance 0..1. Never list
+  anyone marked [dead] as a participant, and name a body or a memory of them in
+  the text instead.
+- entityUpserts: new people, places, factions and things, or a lasting change to
+  a known one. When someone dies, upsert them with status "dead"; otherwise
+  status is null.
+- conditionUpdates: patch holds locationId, mood, intent, injuries, inventory and
+  presentWith. Use null for whatever did not change. injuries, inventory and
+  presentWith replace the old list, so start from <conditions> and give the whole
+  list.
+- Moving: when the player character ends the passage somewhere other than
+  <location>, set locationId in their patch to that place's id, and do the same
+  for each person who went with them. A new place goes in entityUpserts first.
+  presentWith is only for people with the player; use null unless someone joined
+  or left.
+- edgeAsserts: a lasting relation the prose established, as subject PREDICATE
+  object. Prefer these predicates: ${SOCIAL_PREDICATES.join(', ')}.
+- edgeRetires: a relation listed in <relations> that ended. Copy it exactly.
+- relationshipUpdates: how fromId's feeling about toId shifted, each delta from
+  -1 to 1 and usually under 0.2. Use 0 for no change.
 - factsLearned is for information a character now holds. List exactly who knows
   it and who merely suspects. Do not add the player unless the prose shows them
   learning it.
-- edgeRetires is for relations that ended. Do not retire what was never asserted.
+- vowBreaks: only when the prose shows someone breaking a vow in <held-vows>.
 - Set sceneAdvance true only if the prose clearly changes place or time.
+
+Threads:
 - Threads are scarce: use the matching existing thread id for a new clue or development; do not create a second thread for another facet of the same unresolved question.
-- Open at most one new thread in a turn, and only for a distinct question with independent stakes and genuinely different possible outcomes.
+- Open at most one new thread in a turn, with a null id and a title, and only for a distinct question with independent stakes and genuinely different possible outcomes.
 - Keep at most ${ACTIVE_THREAD_BUDGET} major threads open. At capacity, do not open another; record the event or clue and advance an existing thread instead. Never invent a resolution just to free capacity.
 - When the prose materially answers or drops an existing thread, update its listed id and set status to "resolved" or "abandoned". Lower tension when a thread loses urgency.
 
@@ -652,12 +715,14 @@ export async function extract(
   deps: RoleDeps,
   prose: string,
   rawInput: string,
+  spawned: SpawnedEntity[] = [],
 ): Promise<{ delta: Delta; validation: ValidationResult }> {
   const ctx = deps.ctx('extract', { rawInput });
-  const frame = buildExtractFrame(ctx, prose);
+  const frame = buildExtractFrame(ctx, prose, spawned);
   const raw = await callJson(deps, 'extract', EXTRACT_SYSTEM, frame.text, deltaSchema, 2);
 
   const { delta, issues } = coerceDelta(raw);
+  withSpawns(delta, spawned);
   const validation = validateDelta(deps.world, delta);
   validation.issues = [...issues, ...validation.issues];
   validation.ok = validation.issues.filter((i) => !i.repaired).length === 0;
@@ -669,15 +734,40 @@ export function agentDelta(
   world: World,
   raw: unknown,
   prose: string,
+  spawned: SpawnedEntity[] = [],
 ): { delta: Delta; validation: ValidationResult } {
   const session = world.session.get();
   // validateDelta blocks any event naming the dead, so the fallback cast must not.
   const alive = presentIds({ world, session }).filter((id) => world.graph.get(id)?.props.status !== 'dead');
   const { delta, issues } = coerceAgentDelta(raw, prose, alive, session.currentLocationId);
+  withSpawns(delta, spawned);
   const validation = validateDelta(world, delta);
   validation.issues = [...issues, ...validation.issues];
   validation.ok = validation.issues.filter((i) => !i.repaired).length === 0;
   return { delta, validation };
+}
+
+/**
+ * The Referee's spawns as upserts, leaving out anything the story already has
+ * under that id or name. They join the delta rather than being written here, so
+ * a turn that is blocked leaves nothing behind.
+ */
+export function spawnUpserts(world: World, spawn: RefereeVerdict['spawn']): SpawnedEntity[] {
+  const out: SpawnedEntity[] = [];
+  for (const s of spawn) {
+    const id = spawnId(s.type, s.name);
+    if (out.some((u) => u.id === id)) continue;
+    if ((world.graph.get(id)) || (world.graph.resolveName(s.name))) continue;
+    out.push({ id, type: s.type, name: s.name, summary: s.summary });
+  }
+  return out;
+}
+
+/** Puts the spawns the extractor did not record itself into the delta. */
+function withSpawns(delta: Delta, spawned: SpawnedEntity[]): void {
+  for (const s of spawned) {
+    if (!delta.entityUpserts.some((u) => u.id === s.id)) delta.entityUpserts.push({ ...s, props: {} });
+  }
 }
 
 export type { SessionState };

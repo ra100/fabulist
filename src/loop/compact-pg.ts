@@ -212,6 +212,11 @@ export class Compactor {
       );
       if (summary) result.scenesSummarised.push(scene);
     }
+    // Then every chapter whose last scene has closed.
+    for (let chapter = 1; chapter * this.chapterSize < activeScene; chapter++) {
+      if ((await world.chronicle.chapter(chapter))?.summary) continue;
+      if (await this.summariseChapter(world, chapter)) result.chaptersSummarised.push(chapter);
+    }
     return result;
   }
 

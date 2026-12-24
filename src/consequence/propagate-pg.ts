@@ -199,7 +199,9 @@ export async function seedConsequences(
             actorId: r.entityId,
             action: pickReaction(r, event),
             visibility,
-            maturity: trigger.kind === 'immediate' ? 'ripening' : 'pending',
+            // Even an immediate one ripens first: the Director only sees what is
+            // ripening, so firing it in this same tick would hide it from them.
+            maturity: 'pending',
             depth: 1,
             significance,
             // See `propagate.ts`: the causing event's scene, not the session's.
@@ -459,6 +461,7 @@ export async function transmitRumours(
       world.graph.getMany(knowerIds),
       world.graph.neighboursMany(knowerIds, scene),
     ]);
+    const listeners = await world.graph.getMany([...neighbourhoods.values()].flat().map((n) => n.otherId));
 
     for (const knower of knowers) {
       // Some nodes are hubs: innkeepers, couriers, spies accelerate everything.
@@ -471,6 +474,7 @@ export async function transmitRumours(
 
         const chance = edge.weight * 0.5 + hubBonus;
         if (chance < 0.45) continue;
+        if (!canHear(listeners.get(otherId))) continue;
 
         const distortion = Math.min(1, knower.distortion + 0.25);
         const existing = reached.get(otherId);
@@ -486,6 +490,11 @@ export async function transmitRumours(
     }
   }
   return moved;
+}
+
+/** Rumours reach people and the groups they form. An edge can also lead to a place or a thing, which knows nothing. */
+function canHear(e: { type: string } | undefined): boolean {
+  return e?.type === 'Character' || e?.type === 'Faction';
 }
 
 /**

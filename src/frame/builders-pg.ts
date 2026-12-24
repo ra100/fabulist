@@ -46,7 +46,11 @@ import { summaryForTurn } from '../domain/turn-summary.ts';
 import type { World } from '../store/index-pg.ts';
 import { storyLayout } from '../loop/history-pg.ts';
 import { assembleFrame, Priority, type SlotSpec } from './budget.ts';
+import { extractSlots } from './extract-slots.ts';
 import type { Tokenizer } from './tokenizer.ts';
+
+/** An entity the Referee allowed into being this turn; it is stored with the delta. */
+export type SpawnedEntity = Pick<Entity, 'id' | 'type' | 'name' | 'summary'>;
 
 export interface FrameContext {
   world: World;
@@ -518,7 +522,7 @@ export function buildIntegrityFrame(ctx: FrameContext, data: FrameData, actorId:
       maxTokens: 900,
     },
     { name: 'turn-summaries', priority: Priority.turnSummaries, content: turnSummaries(data), maxTokens: 1200, preserveEnd: true },
-    { name: 'recent-behaviour', priority: Priority.recentProse, content: recentProse(data, 3), maxTokens: 600 },
+    { name: 'recent-behaviour', priority: Priority.recentProse, content: recentProse(data, 3), maxTokens: 600, preserveEnd: true },
     { name: 'player-input', priority: Priority.agreedBeat, content: ctx.rawInput ?? '', evictable: false },
   ];
   return assembleFrame(specs, { budget: ctx.budget, tokenizer: ctx.tokenizer });
@@ -533,6 +537,7 @@ export function buildRefereeFrame(ctx: FrameContext, data: FrameData): Frame {
     { name: 'neighbourhood', priority: Priority.neighbourhood, content: neighbourhood(data, ids, 1), maxTokens: 1400 },
     { name: 'turn-summaries', priority: Priority.turnSummaries, content: turnSummaries(data), maxTokens: 1200, preserveEnd: true },
     { name: 'epistemic-mask', priority: Priority.epistemicMask, content: epistemicMask(data), maxTokens: 700 },
+    { name: 'knobs', priority: Priority.styleContract, content: `canonFidelity=${ctx.session.knobs.canonFidelity} danger=${ctx.session.knobs.danger}`, evictable: false },
     { name: 'divergences', priority: Priority.sceneSummaries, content: data.divergences.slice(-6).map((d) => `${d.kind}: ${d.detail}`).join('\n'), maxTokens: 300 },
     { name: 'player-input', priority: Priority.agreedBeat, content: ctx.rawInput ?? '', evictable: false },
   ];
@@ -553,8 +558,8 @@ export function buildDirectorFrame(ctx: FrameContext, data: FrameData): Frame {
     { name: 'pending-arrivals', priority: Priority.pendingArrivals, content: arrivals, maxTokens: 500 },
     { name: 'turn-summaries', priority: Priority.turnSummaries, content: turnSummaries(data), maxTokens: 1200, preserveEnd: true },
     { name: 'epistemic-mask', priority: Priority.epistemicMask, content: epistemicMask(data), maxTokens: 600 },
-    { name: 'scene-summaries', priority: Priority.sceneSummaries, content: sceneSummaries(data, session.scene), maxTokens: 800 },
-    { name: 'knobs', priority: Priority.styleContract, content: `danger=${session.knobs.danger} pacing=${session.knobs.pacing} npcAgency=${session.knobs.npcAgency}`, evictable: false },
+    { name: 'scene-summaries', priority: Priority.sceneSummaries, content: sceneSummaries(data, session.scene), maxTokens: 800, preserveEnd: true },
+    { name: 'knobs', priority: Priority.styleContract, content: `canonFidelity=${session.knobs.canonFidelity} danger=${session.knobs.danger} pacing=${session.knobs.pacing} npcAgency=${session.knobs.npcAgency}`, evictable: false },
     { name: 'player-input', priority: Priority.agreedBeat, content: ctx.rawInput ?? '', evictable: false },
   ];
   return assembleFrame(specs, { budget: ctx.budget, tokenizer: ctx.tokenizer });
@@ -575,7 +580,7 @@ export function buildNarratorFrame(ctx: FrameContext, data: FrameData): Frame {
     },
     { name: 'turn-summaries', priority: Priority.turnSummaries, content: turnSummaries(data), maxTokens: 1200, preserveEnd: true },
     { name: 'epistemic-mask', priority: Priority.epistemicMask, content: epistemicMask(data), maxTokens: 700 },
-    { name: 'scene-summaries', priority: Priority.sceneSummaries, content: sceneSummaries(data, ctx.session.scene), maxTokens: 900 },
+    { name: 'scene-summaries', priority: Priority.sceneSummaries, content: sceneSummaries(data, ctx.session.scene), maxTokens: 900, preserveEnd: true },
     { name: 'cast-thumbnails', priority: Priority.castThumbnails, content: data.others.map(thumbnail).join('\n'), maxTokens: 500 },
     { name: 'player-input', priority: Priority.agreedBeat, content: ctx.rawInput ?? '', evictable: false },
   ];
@@ -591,6 +596,7 @@ export function buildSuggestFrame(ctx: FrameContext, data: FrameData): Frame {
   const ids = data.presentIds;
   const specs: SlotSpec[] = [
     { name: 'player', priority: Priority.agreedBeat, content: ctx.session.playerCharacterId, evictable: false },
+    { name: 'vows', priority: Priority.presentCast, content: renderVows(data.sheets.get(ctx.session.playerCharacterId) ?? blankSheetFor(ctx.session.playerCharacterId)), maxTokens: 400 },
     { name: 'present-cast', priority: Priority.presentCast, content: presentCastBlock(data, ids), evictable: false, maxTokens: 2000 },
     { name: 'location', priority: Priority.locationCard, content: locationCard(data, ctx.session), maxTokens: 600 },
     { name: 'recent-prose', priority: Priority.recentProse, content: recentProse(data, 3), maxTokens: 1500, preserveEnd: true },
@@ -603,16 +609,24 @@ export function buildSuggestFrame(ctx: FrameContext, data: FrameData): Frame {
 }
 
 /** Extraction sees the prose it must convert, plus ids it may reference. */
-export function buildExtractFrame(ctx: FrameContext, data: FrameData, prose: string): Frame {
-  const ids = data.presentIds;
+export function buildExtractFrame(ctx: FrameContext, data: FrameData, prose: string, spawned: SpawnedEntity[] = []): Frame {
   const { session } = ctx;
-  const specs: SlotSpec[] = [
-    { name: 'actor', priority: Priority.agreedBeat, content: session.playerCharacterId, evictable: false },
-    { name: 'location', priority: Priority.locationCard, content: session.currentLocationId ?? '', evictable: false },
-    { name: 'known-ids', priority: Priority.presentCast, content: ids.map((id) => { const e = data.entities.get(id); return e ? `${e.id} = ${e.name}` : id; }).join('\n'), evictable: false, maxTokens: 800 },
-    { name: 'threads', priority: Priority.openThreads, content: data.threads.slice(0, ACTIVE_THREAD_BUDGET).map((t) => `id=${t.id} ${t.title}`).join('\n'), maxTokens: 400 },
-    { name: 'prose', priority: Priority.agreedBeat, content: prose, evictable: false },
-    { name: 'player-input', priority: Priority.recentProse, content: ctx.rawInput ?? '', maxTokens: 300 },
-  ];
+  const around = session.currentLocationId ? [session.currentLocationId, ...data.presentIds] : data.presentIds;
+  const links = around.flatMap((id) => data.neighbours.get(id) ?? []);
+  const nearby = [
+    ...(session.currentLocationId ? [data.entities.get(session.currentLocationId)] : []),
+    ...links.map((n) => data.entities.get(n.otherId)),
+    ...data.others,
+  ].filter((e): e is Entity => !!e);
+  const specs = extractSlots({
+    actorId: session.playerCharacterId,
+    locationId: session.currentLocationId,
+    present: data.presentIds.map((id) => ({ id, entity: data.entities.get(id), sheet: data.sheets.get(id) })),
+    nearby: [...spawned, ...nearby],
+    edges: links.map((n) => n.edge),
+    threads: data.threads.slice(0, ACTIVE_THREAD_BUDGET),
+    prose,
+    rawInput: ctx.rawInput ?? '',
+  });
   return assembleFrame(specs, { budget: ctx.budget, tokenizer: ctx.tokenizer });
 }
