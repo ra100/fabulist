@@ -186,9 +186,10 @@ export function adaptRequest(req: CompletionRequest, caps: ProviderCapabilities)
     }
   }
 
-  if (req.schema && caps.structuredOutput === 'none') {
-    // No constrained decoding available: instruct explicitly and validate hard
-    // on the way back in. The validator, not the prompt, is the real guard.
+  if (req.schema && caps.structuredOutput !== 'native-schema') {
+    // No schema reaches the provider any other way (JSON mode only promises valid
+    // JSON), so spell it out and validate hard on the way back in. The validator,
+    // not the prompt, is the real guard.
     const instruction =
       `Reply with a single JSON object and nothing else. No prose, no code fence.\n` +
       `It must match this JSON Schema:\n${JSON.stringify(req.schema.schema)}`;
