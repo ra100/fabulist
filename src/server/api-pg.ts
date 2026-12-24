@@ -5,12 +5,12 @@
  * only add indirection. The UI is essentially a debugger for the world model,
  * so most routes are reads.
  */
+import { APP_VERSION } from '../version.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createDirective } from '../application/directives.ts';
 import { postgresDirectiveRepository } from '../application/directives-pg.ts';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Db } from '../db/pg.ts';
 import type { Engine } from '../loop/engine-pg.ts';
 import {
@@ -330,27 +330,6 @@ const PAID_ROUTES = new Set<string>([
 
 /** Set once per process, so the client can tell a restart from a reload. */
 const STARTED_AT = new Date().toISOString();
-
-/**
- * `package.json`'s own `version`, read once at import time rather than
- * hand-duplicated here — a second copy of the version string is one more
- * place a release could forget to bump. Resolved from this file's own
- * location, not `process.cwd()`: `pnpm serve` already runs from the repo
- * root, but the Docker image's `WORKDIR` and a systemd unit's
- * `WorkingDirectory` are exactly the kind of thing that drifts, and
- * `import.meta.url` is the one thing about this file's location that cannot.
- * Falls back to `'unknown'` rather than throwing — a missing or unreadable
- * `package.json` should degrade the version badge, not the whole server.
- */
-const APP_VERSION: string = (() => {
-  try {
-    const here = fileURLToPath(new URL('.', import.meta.url));
-    const pkg = JSON.parse(readFileSync(join(here, '..', '..', 'package.json'), 'utf8')) as { version?: string };
-    return pkg.version ?? 'unknown';
-  } catch {
-    return 'unknown';
-  }
-})();
 
 function route(method: string, path: string, handler: Handler): void {
   // `:name` becomes a named capture, so params come out typed as strings.
@@ -1543,6 +1522,7 @@ route('POST', '/api/scene/close', async (_req, res, { db, world, engine, provide
     const nowScene = closedScene + 1;
     const compaction = await compactor.onSceneClosed(transactionWorld, closedScene);
     await transactionWorld.session.set({ scene: nowScene, turn: 0 });
+    await transactionWorld.directives.expire(nowScene);
     await transactionWorld.chronicle.upsertScene(nowScene, { chapter: compactor.chapterOf(nowScene) });
     const summary = (await transactionWorld.chronicle.scenes()).find((s) => s.scene === closedScene)?.summary ?? null;
     return { closedScene, nowScene, compaction, summary };
