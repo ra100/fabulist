@@ -113,6 +113,10 @@ export class OpenAISdkProvider implements Provider {
       // per call: a silent SDK retry would double the cost of a turn and turn a
       // fast failure into a six-second one. Retry policy belongs to the caller.
       maxRetries: 0,
+      // The SDK asks for strict mode by default. Strict mode rejects a schema with
+      // any optional property, and Fabulist's schemas have them; its own validators
+      // check the shape afterwards.
+      providerOptions: { openaiCompatible: { strictJsonSchema: false } },
     };
   }
 

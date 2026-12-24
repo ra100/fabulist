@@ -229,6 +229,28 @@ test('a provider with no constrained decoding is sent no response_format', async
   assert.equal(res.schemaEnforced, false);
 });
 
+test('native schemas are not sent as strict, which rejects any optional property', async () => {
+  const { fetcher, seen } = spyFetch({ ...COMPLETION, choices: [{ message: { content: '{"a":"b"}' }, finish_reason: 'stop' }] });
+  const provider = new OpenAISdkProvider({
+    id: 'openai',
+    apiKey: 'sk-test-0123456789',
+    baseUrl: 'https://api.example.test/v1',
+    model: 'gpt-4o',
+    capabilities: caps({ structuredOutput: 'native-schema' }),
+    fetcher,
+  });
+
+  await provider.complete({
+    role: 'extract',
+    messages: [{ role: 'user', content: 'x' }],
+    schema: { name: 'probe', schema: { type: 'object', required: [], properties: { a: { type: 'string' } } } },
+  });
+
+  const format = seen[0]?.body.response_format as { type: string; json_schema: { strict: boolean } };
+  assert.equal(format.type, 'json_schema');
+  assert.equal(format.json_schema.strict, false);
+});
+
 test('json-mode asks for valid JSON without claiming schema conformance', async () => {
   const { fetcher, seen } = spyFetch({ ...COMPLETION, choices: [{ message: { content: '{"a":"b"}' }, finish_reason: 'stop' }] });
   const provider = new OpenAISdkProvider({

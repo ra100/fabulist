@@ -55,6 +55,15 @@ test('a provider with no structured output gets an explicit JSON instruction', (
   assert.match(req.messages[1]!.content, /single JSON object/);
 });
 
+test('a json-mode provider is told the schema, since json mode carries only "valid JSON"', () => {
+  const req = adaptRequest(
+    { role: 'x', messages: [{ role: 'user', content: 'hi' }], schema },
+    caps({ structuredOutput: 'json-mode' }),
+  );
+  assert.equal(req.messages.length, 2);
+  assert.ok(req.messages[1]!.content.includes(JSON.stringify(schema.schema)));
+});
+
 test('a schema-capable provider gets no extra instruction', () => {
   const req = adaptRequest(
     { role: 'x', messages: [{ role: 'user', content: 'hi' }], schema },
